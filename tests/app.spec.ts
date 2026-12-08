@@ -1678,7 +1678,16 @@ test.describe('themes', () => {
     await page.getByTestId('settings-close').click();
     expect(await image()).toBe('none, none'); // no shade, no wear
     expect(await grain()).toBe('none');
-    expect(await rootVar(page, '--note-header-mix')).toBe('100%');
+    // One colour: the title strip and the formatting bar are the note's own.
+    expect(await rootVar(page, '--note-header-mix')).toBe('0%');
+    expect(await rootVar(page, '--note-chin-mix')).toBe('0%');
+    const bars = await page.evaluate(() =>
+      ['.topbar', '.toolbar'].map((s) => {
+        const cs = getComputedStyle(document.querySelector(s)!);
+        return `${cs.backgroundColor} ${cs.boxShadow} ${cs.borderTopColor}`;
+      })
+    );
+    for (const b of bars) expect(b).toMatch(/^(rgba\(0, 0, 0, 0\)|transparent|color\(srgb [\d.]+ [\d.]+ [\d.]+ \/ 0\)) none/);
   });
 
   test('a shared theme comes in as JSON, applies, goes back out, and can be removed', async ({ page }) => {

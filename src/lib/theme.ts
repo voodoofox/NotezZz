@@ -146,10 +146,12 @@ export const BUILTIN_THEMES: ThemeDef[] = [
     buttons: { ...LOGO_BUTTONS },
   },
   {
+    // One colour for the whole note: the title strip and the formatting bar
+    // are the note itself, not bands of its darker header colour.
     id: 'flat',
     name: 'Flat',
     author: 'NotezZz',
-    note: structuredClone(FLAT_NOTE),
+    note: { ...structuredClone(FLAT_NOTE), header: 0, toolbar: 0 },
     ui: 'standard',
     buttons: { ...LOGO_BUTTONS },
   },
