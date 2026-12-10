@@ -120,9 +120,6 @@
       if (document.visibilityState === 'hidden') flush();
     });
 
-    // Edits made in a sticky window land here immediately, not on the poll.
-    store.listenForChanges();
-
     if (isDesktop()) {
       // Tray, updater, stickies, global hotkey: a PC around the window. None
       // of it exists on Android, which is Tauri too — hence isDesktop().
@@ -279,6 +276,10 @@
     // rule: before the load, so the question comes up at once.
     await pullMobileShare();
 
+    // PC: what a sticky does to its note lands here at once, not at the
+    // next look at Drive. Before the stickies are up, so nothing one of
+    // them does during the load below goes unheard (see listenForChanges).
+    await store.listenForChanges().catch((e) => console.error('listenForChanges', e));
     // PC: the cached notes, and the pinned ones' stickies, at once; the
     // Drive load then only adds what's new. (Stickies used to wait for the
     // whole load, after a long blank pause.)

@@ -885,9 +885,58 @@ class AppStore {
     }
   }
 
-  /** Mirror an edit made in another window of this app (desktop only). */
-  listenForChanges() {
-    void onRemoteChange((change) => {
+  /**
+   * This window is a sticky and its note is no longer pinned (unpinned or
+   * archived here, in the main window, on the phone): off the screen at
+   * once, and closed as soon as nothing of this window's own is still on
+   * its way to storage (closing a window ends its requests). A sticky used
+   * to hide and leave the closing to whichever window had unpinned it. One
+   * that learned of the unpin any other way stayed, hidden, for anything
+   * that shows windows to bring back.
+   */
+  async putAwaySticky(id: string) {
+    if (this.#puttingAway) return;
+    this.#puttingAway = true;
+    try {
+      await hideSticky(id).catch(() => {});
+      this.flush();
+      // As long as an upload may take, and a little more.
+      await this.#outbox.idle(150_000);
+      // Pinned again meanwhile: that showed this window again, and it stays.
+      if (this.notes.find((n) => n.id === id)?.pinned) return;
+      await closeSticky(id);
+    } finally {
+      this.#puttingAway = false;
+    }
+  }
+  #puttingAway = false;
+
+  /**
+   * Mirror an edit made in another window of this app (desktop only), from
+   * the moment this window has a list to mirror it in, not once its load is
+   * over. Resolves when the window is listening; safe to call again.
+   *
+   * It used to start after the load. A note archived on its sticky while the
+   * main window was still loading (the first minute of a cold start, with a
+   * big account) went unheard there; the load read the copy from before, and
+   * the main window then opened the "missing" sticky of a pinned note again,
+   * until its next look at Drive closed it.
+   */
+  listenForChanges(): Promise<void> {
+    // One that could not start listening may try again.
+    return (this.#listening ??= this.#listen().catch((e) => {
+      this.#listening = null;
+      throw e;
+    }));
+  }
+  #listening: Promise<void> | null = null;
+
+  #listen(): Promise<void> {
+    return onRemoteChange((change) => {
+      // Nothing on screen yet (no copy of the notes on this device, and the
+      // load not in): the load brings it. Taken in now, a single note would
+      // stand where the cached list was about to be painted.
+      if (!this.loaded) return;
       if (change.settings) this.#adoptSettings(change.settings, false);
       const n = change.note;
       if (!n) return;

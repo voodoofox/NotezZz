@@ -8,6 +8,11 @@
 //! covers its whole monitor and isn't ours or the desktop shell, stickies go
 //! away; when it stops, they come back.
 //!
+//! Only the ones that were on screen come back. A sticky the app has hidden
+//! itself (its note unpinned or archived, the window waiting for a last
+//! write before it closes) is not this watcher's to show: it used to, and
+//! an archived note was back on the desktop until its window closed.
+//!
 //! A maximized window is not a fullscreen one, even when it covers the
 //! monitor: with the taskbar set to auto-hide, the work area is the whole
 //! screen, and every maximized app then reaches the screen's edges. Stickies
@@ -98,6 +103,8 @@ fn foreground_is_ours(_app: &AppHandle) -> bool {
 pub fn watch(app: AppHandle) {
     thread::spawn(move || {
         let mut hidden = false;
+        // The stickies this watcher took off the screen, to put back.
+        let mut ours: Vec<String> = Vec::new();
         // Ticks in a row the foreground has been fullscreen: a moment's
         // monitor-sized window (a window being made, a switcher) is let pass.
         let mut streak = 0u32;
@@ -110,11 +117,21 @@ pub fn watch(app: AppHandle) {
                 continue;
             }
             hidden = hide;
-            for (label, win) in app.webview_windows() {
-                if !label.starts_with("sticky-") {
-                    continue;
+            if hidden {
+                ours.clear();
+                for (label, win) in app.webview_windows() {
+                    if label.starts_with("sticky-") && win.is_visible().unwrap_or(true) {
+                        let _ = win.hide();
+                        ours.push(label);
+                    }
                 }
-                let _ = if hidden { win.hide() } else { win.show() };
+            } else {
+                // One closed meanwhile is simply not there any more.
+                for label in ours.drain(..) {
+                    if let Some(win) = app.get_webview_window(&label) {
+                        let _ = win.show();
+                    }
+                }
             }
         }
     });

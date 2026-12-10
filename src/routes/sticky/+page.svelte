@@ -6,7 +6,6 @@
   import Icon from '$lib/components/Icon.svelte';
   import VSlider from '$lib/components/VSlider.svelte';
   import { inkOnWhite, luminance } from '$lib/theme';
-  import { hideSticky } from '$lib/desktop';
   import ColorPicker from '$lib/components/ColorPicker.svelte';
 
   let noteId = $state<string | null>(null);
@@ -129,6 +128,10 @@
         setInterval(() => void keepTucked(), 1500);
       }
 
+      // From the first paint: what the main window (or another sticky) does
+      // to this note while this window is still loading is not in the copy
+      // the load reads.
+      void store.listenForChanges().catch((e) => console.error('listenForChanges', e));
       await store.init();
       // A sticky can sit open for hours. Without this it keeps whatever it
       // loaded at open time, and any write from it republishes that stale
@@ -137,9 +140,6 @@
       // window learns of them; this poll is only a fallback for when the main
       // window isn't running. At 6s it was a full Drive fetch per sticky.
       store.startAutoSync(60_000);
-      // ...and pick up edits from the main window the moment they're saved,
-      // rather than on the next poll.
-      store.listenForChanges();
       // Clicking a sticky should show current content, the same way clicking
       // the main window does.
       window.addEventListener('focus', () => void store.reload());
@@ -188,10 +188,11 @@
     reconcileTuck();
   });
 
-  // An unpinned note has no business on screen, whoever shows the window
-  // meanwhile (the main window closes it once the unpin has landed).
+  // A note that is no longer pinned has no business on screen, wherever it
+  // was unpinned or archived: this window hides, lets its own writes land,
+  // and closes (store.putAwaySticky).
   $effect(() => {
-    if (hasWin && noteId && note && note.pinned === false) void hideSticky(noteId);
+    if (hasWin && noteId && note && note.pinned === false) void store.putAwaySticky(noteId);
   });
 
   // ---- tuck away -----------------------------------------------------------
