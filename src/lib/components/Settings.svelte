@@ -13,6 +13,7 @@
   import { PALETTES } from '$lib/palettes';
   import { hotkey, NEW_NOTE_SHORTCUT_LABEL } from '$lib/hotkey.svelte';
   import { buildExport, downloadBlob, exportFileName } from '$lib/export';
+  import { importJob as job } from '$lib/import/job.svelte';
   import {
     BUILTIN_THEMES,
     DEFAULT_THEME_ID,
@@ -219,6 +220,26 @@
   function exportAll() {
     const blob = buildExport($state.snapshot(store.notes), $state.snapshot(store.settings));
     downloadBlob(blob, exportFileName());
+  }
+
+  // ---- notes from another app (import/job.svelte.ts) -------------------------
+  let importInput = $state<HTMLInputElement>();
+  let choice = $derived(job.choice);
+  /** Anything in the files that could be sorted into a folder. */
+  let sortable = $derived(!!job.plan?.items.some((i) => i.folder && !i.binned && !i.archived));
+  const count = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+
+  function importPicked(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const files = Array.from(input.files ?? []);
+    input.value = ''; // the same file can be picked again
+    void job.pick(files);
+  }
+
+  /** "Work, Recipes, Trips and 4 more". */
+  function someOf(names: string[], show = 5): string {
+    if (names.length <= show) return names.join(', ');
+    return `${names.slice(0, show).join(', ')} and ${names.length - show} more`;
   }
 </script>
 
@@ -540,6 +561,121 @@
       </div>
     </section>
 
+    <section data-testid="import-section">
+      <h3>Notes from another app</h3>
+      <p class="hint">
+        <strong>Google Keep:</strong> download your notes at takeout.google.com (choose only Keep) and pick
+        the ZIP here. Labels become folders, checklists stay checklists, colours, pictures, dates and the
+        archive come along. Also read: Markdown and text files or a ZIP of them (Obsidian, Notion, Joplin,
+        Bear), a Simplenote export, and a NotezZz export.
+      </p>
+      <div class="folder">
+        <button
+          data-testid="import-pick"
+          onclick={() => importInput?.click()}
+          disabled={!store.loaded || job.busy}
+        >
+          Import notes…
+        </button>
+        <!-- No file-type filter on a phone: Android's picker greys out
+             files whose type it doesn't know by these extensions. -->
+        <input
+          bind:this={importInput}
+          data-testid="import-file"
+          type="file"
+          multiple
+          hidden
+          accept={mobile ? undefined : '.zip,.json,.md,.markdown,.txt'}
+          onchange={importPicked}
+          aria-label="Files to import"
+        />
+      </div>
+      {#if job.phase === 'reading'}
+        <p class="hint" data-testid="import-reading">
+          Reading…{job.readOf > 0 ? ` ${job.read} of ${job.readOf}` : ''}
+        </p>
+      {:else if job.phase === 'ready' && job.plan && choice}
+        <div class="import" data-testid="import-summary">
+          {#if choice.fresh.length > 0}
+            <p class="lead">{choice.sources.join(', ')}: {count(choice.fresh.length, 'note')} to add</p>
+          {:else if job.plan.items.length === 0}
+            <p class="lead">No notes found in {job.plan.unread.length === 1 ? 'that file' : 'those files'}.</p>
+          {:else}
+            <p class="lead">Nothing new to add.</p>
+          {/if}
+          <ul>
+            {#if choice.already > 0}
+              <li>{count(choice.already, 'note')} already here: left as {choice.already === 1 ? 'it is' : 'they are'}</li>
+            {/if}
+            {#if job.folders && choice.folders.length > 0}
+              <li>Sorted into {count(choice.folders.length, 'folder')}: {someOf(choice.folders)}</li>
+            {/if}
+            {#if job.archived && choice.archived > 0}
+              <li>{count(choice.archived, 'archived note')}: into the archive here too</li>
+            {/if}
+            {#if choice.binned > 0}
+              <li>{count(choice.binned, 'note')} in the bin there: left out</li>
+            {/if}
+            {#if job.plan.items.length > 0 && job.plan.unread.length > 0}
+              <li>Nothing to read in {someOf(job.plan.unread, 3)}</li>
+            {/if}
+          </ul>
+          {#if sortable}
+            <label class="row">
+              <span>Sort into folders</span>
+              <input type="checkbox" data-testid="import-folders" bind:checked={job.folders} />
+            </label>
+          {/if}
+          {#if choice.archived > 0}
+            <label class="row">
+              <span>Bring archived notes too</span>
+              <input type="checkbox" data-testid="import-archived" bind:checked={job.archived} />
+            </label>
+          {/if}
+          <div class="folder">
+            {#if choice.fresh.length > 0}
+              <button class="go" data-testid="import-run" onclick={() => void job.run()}>
+                Add {count(choice.fresh.length, 'note')}
+              </button>
+            {/if}
+            <button data-testid="import-cancel" onclick={() => job.reset()}>
+              {choice.fresh.length > 0 ? 'Cancel' : 'Close'}
+            </button>
+          </div>
+        </div>
+      {:else if job.phase === 'running'}
+        <p class="hint" data-testid="import-progress">Adding notes… {job.done} of {job.total}</p>
+      {:else if job.phase === 'done'}
+        <div class="import" data-testid="import-result">
+          <p class="lead">Added {job.stalled ? `${job.added} of ${job.total}` : count(job.added, 'note')}.</p>
+          <ul>
+            {#if job.stalled}
+              <li>
+                The connection dropped part of the way. What was added is kept and is saved once the
+                connection is back; pick the same file again for the rest.
+              </li>
+            {/if}
+            {#if job.lostPictures > 0}
+              <li>{count(job.lostPictures, 'picture')} could not be read</li>
+            {/if}
+            {#if job.leftFiles > 0}
+              <li>{count(job.leftFiles, 'recording or other attachment', 'recordings or other attachments')} left behind: a note can't hold them</li>
+            {/if}
+          </ul>
+          <div class="folder">
+            <button data-testid="import-done" onclick={() => job.reset()}>Done</button>
+            {#if job.added > 0}
+              <button data-testid="import-undo" onclick={() => void job.undo()}>Undo</button>
+            {/if}
+          </div>
+        </div>
+      {:else if job.phase === 'undoing'}
+        <p class="hint" data-testid="import-progress">Taking them out again… {job.done} of {job.total}</p>
+      {/if}
+      {#if job.message}<p class="hint" data-testid="import-message">{job.message}</p>{/if}
+      {#if job.error}<p class="hint warn" data-testid="import-error">{job.error}</p>{/if}
+    </section>
+
     <section>
       <h3>Diagnostics</h3>
       <p class="hint diagline">
@@ -720,6 +856,36 @@
   .folder button:disabled {
     opacity: 0.5;
     cursor: default;
+  }
+  /* What an import found, and how it went: a card under its button. */
+  .import {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: var(--sticker-radius);
+    background: color-mix(in srgb, var(--app-fg) 5%, transparent);
+    font-size: 15px;
+  }
+  .import .lead {
+    margin: 0 0 6px;
+    font-weight: 700;
+    font-size: 16px;
+  }
+  .import ul {
+    margin: 0 0 6px;
+    padding-left: 18px;
+    color: var(--app-muted);
+    line-height: 1.45;
+  }
+  .import ul:empty {
+    display: none;
+  }
+  .import .folder {
+    margin-top: 8px;
+  }
+  /* The one that does it: filled, like every "on" state. */
+  .panel .import button.go {
+    background: var(--app-fg);
+    color: var(--app-panel);
   }
   .themes {
     display: flex;

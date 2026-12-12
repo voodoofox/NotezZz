@@ -791,6 +791,25 @@ class AppStore {
   }
 
   /**
+   * Notes brought in from a file (Import notes): into the list, the newest
+   * on top, and to storage like any new note. One that is already here (the
+   * same id: the same note from the same file) is left as it is. Resolves
+   * once each has landed or failed, with how many have not landed (no
+   * connection: they stay queued, and are sent when it is back).
+   */
+  async importNotes(notes: Note[]): Promise<number> {
+    const have = new Set(this.notes.map((n) => n.id));
+    const fresh = notes.filter((n) => !have.has(n.id));
+    if (fresh.length === 0) return 0;
+    // One deleted a moment ago (an import undone, then wanted after all) is
+    // asked for again: its delete no longer stands in the way of its save.
+    for (const n of fresh) this.#deleted.delete(n.id);
+    this.notes = [...[...fresh].sort((a, b) => b.updatedAt - a.updatedAt), ...this.notes];
+    await Promise.all(fresh.map((n) => this.#save(n)));
+    return fresh.filter((n) => this.#outbox.has(n.id)).length;
+  }
+
+  /**
    * A note born pinned: the + on a sticky's title bar. Written before its
    * window is created, like any pin, and opened beside the sticky that asked.
    */
@@ -1070,6 +1089,26 @@ class AppStore {
     const folder = { id: cryptoId(), name: clean };
     void this.saveSettings({ folders: this.#foldersWith(folder) });
     return folder;
+  }
+
+  /**
+   * Folders by these names, made in one go where there is none yet (the
+   * labels of an import: one change to the settings, not one a folder).
+   * Returns every folder's id by its name in lower case.
+   */
+  ensureFolders(names: string[]): Map<string, string> {
+    const ids = new Map<string, string>();
+    for (const f of this.folders) ids.set(f.name.toLowerCase(), f.id);
+    let all: Folder[] | null = null;
+    for (const name of names) {
+      const clean = name.trim().slice(0, 60);
+      if (!clean || ids.has(clean.toLowerCase())) continue;
+      const folder = { id: cryptoId(), name: clean, at: Date.now() };
+      all = mergeFolders(all ?? $state.snapshot(this.settings.folders ?? []), [folder]);
+      ids.set(clean.toLowerCase(), folder.id);
+    }
+    if (all) void this.saveSettings({ folders: all });
+    return ids;
   }
 
   renameFolder(id: string, name: string) {
