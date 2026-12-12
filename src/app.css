@@ -48,6 +48,11 @@
      of centre), so the title, the text and the buttons share one line. */
   --text-inset: calc(var(--edge) + var(--btn) / 2 - 4.17px);
   --sticky-radius: calc(var(--btn-radius) + var(--edge));
+  /* The top corners of a note beside or under the list: rounded like a
+     sticky's corners, so a note looks the same there as on the desktop.
+     (Half the title bar's height was tried: next to a sticky's lower
+     corners, two different curves did not look right.) */
+  --note-top-radius: var(--sticky-radius);
   /* The note as a surface; the active theme (theme.ts) sets these. Until
      it does, a note looks flat: no light, shade or grain, a solid title
      strip and formatting bar. */

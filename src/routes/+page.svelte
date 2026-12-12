@@ -439,11 +439,10 @@
     .app {
       flex-direction: column;
     }
-    /* A note open full screen runs up under the status bar itself (its
-       title bar takes the room, see NotePane): the strip is the note's. */
-    .app.note-open {
-      padding-top: 0;
-    }
+    /* A note open full screen starts under the status bar, like the list:
+       the strip stays the app's. (It used to run up under the status bar,
+       its title bar taking the room. With the note's top corners rounded,
+       they would sit in the screen's own corners there, unseen.) */
   }
   /* Settings -> "Note list above the note": the phone arrangement at any
      width. Same 30/70 split; the panels size themselves (Sidebar/NotePane). */

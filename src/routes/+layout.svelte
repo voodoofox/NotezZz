@@ -198,15 +198,23 @@
     return () => document.removeEventListener('click', onClick, true);
   });
 
-  // Android app: the status-bar icons follow what is under them, the app's
-  // top bar (its theme) or, with a note open full screen on a phone, that
-  // note (MainActivity's bridge; absent everywhere else).
+  // Android app: the system bars' icons follow what is under them
+  // (MainActivity's bridge; absent everywhere else). Under the status bar
+  // that is always the app's own strip, in its theme: a full-screen note
+  // starts below it. Under the navigation bar it is the app's theme too,
+  // or, with a note open full screen on a phone, that note's toolbar.
   $effect(() => {
-    const bridge = (window as unknown as { NotezzzAndroid?: { setDarkTheme(d: boolean): void } }).NotezzzAndroid;
+    const bridge = (
+      window as unknown as {
+        NotezzzAndroid?: { setDarkTheme(d: boolean): void; setBars?(status: boolean, nav: boolean): void };
+      }
+    ).NotezzzAndroid;
     const dark = store.settings.appTheme === 'dark';
     const open = store.mobileOpen && matchMedia('(max-width: 700px)').matches;
     const note = open ? store.notes.find((n) => n.id === store.activeId) : undefined;
-    bridge?.setDarkTheme(note ? !!getPalette(note.paletteId).dark : dark);
+    const below = note ? !!getPalette(note.paletteId).dark : dark;
+    if (bridge?.setBars) bridge.setBars(dark, below);
+    else bridge?.setDarkTheme(dark);
   });
 
   // Patterns drift unless switched off in Settings (patternMotion.ts). Not

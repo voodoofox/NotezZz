@@ -493,6 +493,15 @@
     color: var(--note-fg);
     height: 100%;
   }
+  /* The rounded top: the note's colour, its light and grain, and the title
+     strip all take the corner (nothing is clipped, so menus are free). */
+  .pane:not(.empty),
+  .pane:not(.empty)::before,
+  .pane:not(.empty)::after,
+  .topbar {
+    border-top-left-radius: var(--note-top-radius);
+    border-top-right-radius: var(--note-top-radius);
+  }
   /* The theme's light from below, ADDED to the note's colour (plus-lighter):
      the same lift on every colour, where a plain white overlay brightened
      dark notes far more than light ones. Under the note's contents. */
@@ -642,10 +651,6 @@
     }
     .topbar {
       padding: var(--edge) var(--edge) calc(var(--edge) + 1px);
-    }
-    /* Full screen: the title bar reaches up under Android's status bar. */
-    :global(.app.note-open) > .pane .topbar {
-      padding-top: calc(var(--edge) + var(--safe-top, 0px));
     }
     .pane {
       flex: 1;

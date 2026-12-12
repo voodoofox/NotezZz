@@ -1910,6 +1910,33 @@ test('list beside the note: 30% of the window width, following it', async ({ pag
   expect(Math.abs((await share()) - 0.3)).toBeLessThan(0.01);
 });
 
+test("a note's top corners are rounded like a sticky's, beside the list and on a phone", async ({ page }) => {
+  await createNote(page);
+  await page.waitForTimeout(500);
+  const corners = (sel: string) =>
+    page.locator(sel).evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return [cs.borderTopLeftRadius, cs.borderTopRightRadius, cs.borderBottomLeftRadius, cs.borderBottomRightRadius];
+    });
+  for (const vp of [{ width: 412, height: 915 }, { width: 1280, height: 800 }]) {
+    await page.setViewportSize(vp);
+    const [tl, tr, bl, br] = await corners('[data-testid="note-pane"]');
+    expect(parseFloat(tl)).toBeGreaterThan(10);
+    expect(tr).toBe(tl);
+    expect([bl, br]).toEqual(['0px', '0px']); // the bottom is the window's edge
+    // The title strip takes the corner too (nothing is clipped).
+    expect((await corners('.topbar')).slice(0, 2)).toEqual([tl, tl]);
+  }
+  // A sticky: the same radius, all round.
+  const paneRadius = (await corners('[data-testid="note-pane"]'))[0];
+  const id = await page.evaluate(
+    () => Object.keys(localStorage).find((k) => k.startsWith('notezzz:note:'))!.slice('notezzz:note:'.length)
+  );
+  await page.goto(`/sticky?id=${id}`);
+  await expect(page.locator('.sticky')).toBeVisible();
+  expect(await corners('.sticky')).toEqual([paneRadius, paneRadius, paneRadius, paneRadius]);
+});
+
 test('a list row is as tall as the formatting toolbar, on a phone and on a PC', async ({ page }) => {
   await createNote(page);
   const heights = () =>
@@ -2009,7 +2036,7 @@ test.describe('phone: one line of buttons down the right', () => {
     expect(Math.abs(head!.height - bar!.height)).toBeLessThan(0.5);
   });
 
-  test("under Android's status bar: the header's colour, or a full-screen note's own", async ({ page }) => {
+  test("under Android's status bar: the header's colour, with a note full screen too", async ({ page }) => {
     await page.evaluate(() => document.documentElement.style.setProperty('--safe-top', '24px'));
     await createNote(page);
     const [appBg, panel] = await Promise.all([
@@ -2019,10 +2046,37 @@ test.describe('phone: one line of buttons down the right', () => {
     expect(appBg).toBe(panel);
     await page.getByTestId('note-fullscreen').click();
     await expect(page.locator('main.app')).toHaveClass(/note-open/);
+    // The note starts under the status bar, so its rounded top shows; its
+    // title bar is as tall as anywhere else.
     const pane = (await page.getByTestId('note-pane').boundingBox())!;
-    expect(pane.y).toBe(0); // the note itself runs up under the status bar
+    expect(pane.y).toBe(24);
     const pad = await page.locator('.topbar').evaluate((el) => parseFloat(getComputedStyle(el).paddingTop));
-    expect(pad).toBe(30); // the edge plus the status bar
+    expect(pad).toBe(6); // the edge alone
+  });
+
+  test("the system bars' icons: the app's theme above, a full-screen note's below", async ({ page }) => {
+    // The Android bridge, stood in for: it records what the page asks for.
+    await page.addInitScript(() => {
+      const calls: [boolean, boolean][] = [];
+      (window as unknown as Record<string, unknown>).__bars = calls;
+      (window as unknown as Record<string, unknown>).NotezzzAndroid = {
+        safeTop: () => 24,
+        safeBottom: () => 0,
+        setDarkTheme: () => {},
+        setBars: (status: boolean, nav: boolean) => calls.push([status, nav]),
+      };
+    });
+    await page.reload();
+    const last = () => page.evaluate(() => (window as unknown as { __bars: [boolean, boolean][] }).__bars.at(-1));
+    await createNote(page);
+    await menu(page, 'color');
+    await page.locator('[data-testid="palette-chip"][title="Black"]').click();
+    await page.keyboard.press('Escape');
+    await expect.poll(last).toEqual([false, false]); // split view: the light theme all round
+    await page.getByTestId('note-fullscreen').click();
+    // Full screen: the strip above is still the app's (white, dark icons);
+    // below is the black note's toolbar (light icons).
+    await expect.poll(last).toEqual([false, true]);
   });
 });
 

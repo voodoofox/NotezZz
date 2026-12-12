@@ -7,6 +7,8 @@ export interface AndroidBridge {
   safeTop(): number;
   safeBottom?(): number;
   setDarkTheme(dark: boolean): void;
+  /** The two bars apart: what is under the status bar, and under the navigation bar. */
+  setBars?(statusDark: boolean, navDark: boolean): void;
   refreshWidgets?(): void;
   googleAccount?(): string;
   googleToken?(id: number, interactive: boolean, invalidate: string): void;

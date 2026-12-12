@@ -197,6 +197,21 @@ class MainActivity : TauriActivity() {
       uiPrefs.edit().putBoolean("dark", dark).apply()
     }
 
+    /**
+     * The two bars apart. Under the status bar is the app's own strip; under
+     * the navigation bar, with a note open full screen, that note's toolbar:
+     * a black note in the light theme has light icons below and dark above.
+     */
+    @JavascriptInterface
+    fun setBars(statusDark: Boolean, navDark: Boolean) {
+      runOnUiThread {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+          isAppearanceLightStatusBars = !statusDark
+          isAppearanceLightNavigationBars = !navDark
+        }
+      }
+    }
+
     /** Status-bar icons: light on a dark app theme, dark on a light one. */
     @JavascriptInterface
     fun setDarkTheme(dark: Boolean) {
