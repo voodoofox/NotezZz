@@ -1839,6 +1839,23 @@ test('Daylight: light and shade meet three quarters down; grain on top, blended 
 });
 
 /** Settings -> where the list sits, and how many columns it gets. */
+/**
+ * Above the note, the list runs on under the note's rounded top corners (so
+ * the corners show the list): its last few pixels, and its last row's, are
+ * under the note. These measure what can be seen.
+ */
+const rowSeen = (page: Page) =>
+  page
+    .getByTestId('note-item')
+    .first()
+    .evaluate((el) => el.getBoundingClientRect().height - parseFloat(getComputedStyle(el).paddingBottom));
+const listSeen = (page: Page) =>
+  page.evaluate(
+    () =>
+      document.querySelector('[data-testid="note-pane"]')!.getBoundingClientRect().top -
+      document.querySelector('.list')!.getBoundingClientRect().top
+  );
+
 async function listLayout(page: Page, layout: 'top' | 'side', columns?: 'auto' | '1' | '2' | '3') {
   await page.getByTestId('open-settings').click();
   await page.getByTestId('set-layout').locator(`[data-value="${layout}"]`).click();
@@ -1852,12 +1869,13 @@ test('list above the note: fits its notes, at least three rows, at most 30% of t
   await listLayout(page, 'top', '1');
   const app = page.locator('main.app');
   await expect(app).toHaveClass(/stacked/);
+  // The list's share: down to where the note begins.
   const share = async () => {
-    const [a, s] = await Promise.all([app.boundingBox(), page.locator('.sidebar').boundingBox()]);
-    return s!.height / a!.height;
+    const [a, p] = await Promise.all([app.boundingBox(), page.getByTestId('note-pane').boundingBox()]);
+    return (p!.y - a!.y) / a!.height;
   };
-  const rowH = await page.getByTestId('note-item').first().evaluate((el) => el.getBoundingClientRect().height);
-  const listH = () => page.locator('.list').evaluate((el) => el.getBoundingClientRect().height);
+  const rowH = await rowSeen(page);
+  const listH = () => listSeen(page);
 
   // One note: three rows' worth, not 30%.
   expect(Math.abs((await listH()) - 3 * rowH)).toBeLessThan(2);
@@ -1875,7 +1893,10 @@ test('list above the note: fits its notes, at least three rows, at most 30% of t
     page.getByTestId('note-pane').boundingBox(),
     app.boundingBox(),
   ]);
-  expect(Math.abs(sideBox!.height + paneBox!.height - appBox!.height)).toBeLessThan(1);
+  expect(Math.abs(paneBox!.y + paneBox!.height - (appBox!.y + appBox!.height))).toBeLessThan(1);
+  // ...from under the list's last few pixels: its rounded corners' worth.
+  const radius = await page.getByTestId('note-pane').evaluate((el) => parseFloat(getComputedStyle(el).borderTopLeftRadius));
+  expect(Math.abs(sideBox!.y + sideBox!.height - paneBox!.y - radius)).toBeLessThan(1);
 
   // A short window still shows three rows.
   await page.setViewportSize({ width: 1000, height: 400 });
@@ -1887,8 +1908,8 @@ test('list above the note, auto columns: grows taller first, then adds columns',
   await createNote(page);
   await listLayout(page, 'top', 'auto');
   const cols = () => page.locator('.list').evaluate((el) => (el.className.match(/cols-(\d)/) ?? [])[1]);
-  const rowH = await page.getByTestId('note-item').first().evaluate((el) => el.getBoundingClientRect().height);
-  const listH = () => page.locator('.list').evaluate((el) => el.getBoundingClientRect().height);
+  const rowH = await rowSeen(page);
+  const listH = () => listSeen(page);
   for (let i = 0; i < 3; i++) await createNote(page);
   expect(await cols()).toBe('1'); // five toolbar-tall rows fit under the 30% cap
   expect(Math.abs((await listH()) - 4 * rowH)).toBeLessThan(2);
@@ -1939,16 +1960,83 @@ test("a note's top corners are rounded like a sticky's, beside the list and on a
 
 test('a list row is as tall as the formatting toolbar, on a phone and on a PC', async ({ page }) => {
   await createNote(page);
-  const heights = () =>
-    page.evaluate(() => ({
-      row: document.querySelector('[data-testid="note-item"]')!.getBoundingClientRect().height,
-      bar: document.querySelector('.toolbar')!.getBoundingClientRect().height,
-    }));
+  const heights = async () => ({
+    row: await rowSeen(page),
+    bar: await page.locator('.toolbar').evaluate((el) => el.getBoundingClientRect().height),
+  });
   for (const vp of [{ width: 412, height: 915 }, { width: 1280, height: 800 }]) {
     await page.setViewportSize(vp);
     const h = await heights();
     expect(Math.abs(h.row - h.bar)).toBeLessThan(0.5);
   }
+});
+
+test("the note's rounded corners show the list: it runs on under them, to its last row", async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 });
+  for (let i = 0; i < 9; i++) await createNote(page);
+  const geo = () =>
+    page.evaluate(() => {
+      const pane = document.querySelector('[data-testid="note-pane"]')!;
+      const top = pane.getBoundingClientRect().top;
+      const under = (x: number) => {
+        const el = document.elementFromPoint(x, top + 1)!;
+        return el.closest('.sidebar') ? 'list' : el.closest('[data-testid="note-pane"]') ? 'note' : 'neither';
+      };
+      const rows = [...document.querySelectorAll('.list > .item')];
+      const last = rows[rows.length - 1];
+      return {
+        radius: parseFloat(getComputedStyle(pane).borderTopLeftRadius),
+        // How far the list reaches under the note.
+        tuck: document.querySelector('.sidebar')!.getBoundingClientRect().bottom - top,
+        corners: [under(1), under(window.innerWidth - 2)],
+        middle: under(window.innerWidth / 2),
+        // The last row, as far as its contents go, against the note's top edge.
+        lastRowEnd: last.getBoundingClientRect().bottom - parseFloat(getComputedStyle(last).paddingBottom) - top,
+        // Its colour bar, against the foot of the corner.
+        lastBarEnd: last.querySelector('.swatch')!.getBoundingClientRect().bottom - top,
+      };
+    });
+  let g = await geo();
+  expect(g.radius).toBeGreaterThan(10);
+  expect(Math.abs(g.tuck - g.radius)).toBeLessThan(0.5);
+  expect(g.corners).toEqual(['list', 'list']); // in the corners: the list, not the app's colour
+  expect(g.middle).toBe('note');
+  // At its end, the last row is in view whole, its colour bar on under the corner.
+  await page.locator('.list').evaluate((el) => (el.scrollTop = el.scrollHeight));
+  g = await geo();
+  expect(Math.abs(g.lastRowEnd)).toBeLessThan(0.5);
+  expect(Math.abs(g.lastBarEnd - g.radius)).toBeLessThan(0.5);
+  // The scrollbar's thumb stops at the note too.
+  await page.locator('.list').evaluate((el) => el.dispatchEvent(new Event('scroll')));
+  const thumbEnd = await page.evaluate(
+    () =>
+      document.querySelector('.thumb')!.getBoundingClientRect().bottom -
+      document.querySelector('[data-testid="note-pane"]')!.getBoundingClientRect().top
+  );
+  expect(Math.abs(thumbEnd)).toBeLessThan(1);
+
+  // A banner between the list and the note: nothing of it goes under the note.
+  await page.evaluate(() => {
+    (window as unknown as { __nzStore: { syncStatus: string } }).__nzStore.syncStatus = 'error';
+  });
+  await expect(page.getByTestId('sync-error')).toBeVisible();
+  expect(Math.abs((await geo()).tuck)).toBeLessThan(0.5);
+  await page.evaluate(() => {
+    (window as unknown as { __nzStore: { syncStatus: string } }).__nzStore.syncStatus = 'idle';
+  });
+
+  // Full screen there is no list: the note starts where it did.
+  await page.getByTestId('note-fullscreen').click();
+  expect(await page.getByTestId('note-pane').evaluate((el) => el.getBoundingClientRect().top)).toBe(0);
+
+  // Beside the note nothing lies over the list.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await listLayout(page, 'side');
+  const beside = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('.list > .item')];
+    return [getComputedStyle(document.querySelector('.list')!).paddingBottom, getComputedStyle(rows[rows.length - 1]).paddingBottom];
+  });
+  expect(beside).toEqual(['0px', '0px']);
 });
 
 test('a list with more below shades its bottom edge into the note; at the end it stops', async ({ page }) => {
@@ -2781,10 +2869,10 @@ test.describe('phone: the note title bar and a list row are the same height', ()
   test.use({ viewport: { width: 412, height: 915 } });
   test('equal heights', async ({ page }) => {
     await createNote(page);
-    const h = await page.evaluate(() => ({
-      row: document.querySelector('[data-testid="note-item"]')!.getBoundingClientRect().height,
-      topbar: document.querySelector('.topbar')!.getBoundingClientRect().height,
-    }));
+    const h = {
+      row: await rowSeen(page),
+      topbar: await page.locator('.topbar').evaluate((el) => el.getBoundingClientRect().height),
+    };
     expect(Math.abs(h.row - h.topbar)).toBeLessThan(0.5);
   });
 });

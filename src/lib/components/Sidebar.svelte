@@ -256,6 +256,9 @@
   // Shown while the list moves, then it fades (as Android's own does); a
   // mouse over the list brings it back.
   let thumbAwake = $state(false);
+  // The list's last few pixels lie under the note's rounded top (see --tuck
+  // in the styles): room at its end that is not part of what can be seen.
+  let tuck = 0;
   let thumbTimer: ReturnType<typeof setTimeout> | undefined;
   function wakeThumb() {
     thumbAwake = true;
@@ -271,8 +274,10 @@
       thumb = null;
       return;
     }
-    const h = Math.max(24, (clientHeight * clientHeight) / scrollHeight);
-    const top = (scrollTop / (scrollHeight - clientHeight)) * (clientHeight - h);
+    // The part in view, and the rows' own height: both without the tuck.
+    const view = clientHeight - tuck;
+    const h = Math.max(24, (view * view) / (scrollHeight - tuck));
+    const top = (scrollTop / (scrollHeight - clientHeight)) * (view - h);
     // A plain variable, not `thumb`: this runs inside effects too, and
     // reading the state it then writes made one re-run itself forever.
     if (Math.abs(top - lastThumbTop) > 0.5) wakeThumb();
@@ -360,7 +365,7 @@
     bar.setPointerCapture(e.pointerId);
     const y0 = e.clientY;
     const s0 = el.scrollTop;
-    const ratio = (el.scrollHeight - el.clientHeight) / Math.max(1, el.clientHeight - thumb.h);
+    const ratio = (el.scrollHeight - el.clientHeight) / Math.max(1, el.clientHeight - tuck - thumb.h);
     const move = (ev: PointerEvent) => (el.scrollTop = s0 + (ev.clientY - y0) * ratio);
     const up = () => {
       bar.removeEventListener('pointermove', move);
@@ -376,9 +381,11 @@
     const el = listEl;
     if (!el) return;
     const measure = () => {
-      listH = el.clientHeight;
+      const style = getComputedStyle(el);
+      tuck = parseFloat(style.scrollPaddingBottom) || 0;
+      listH = el.clientHeight - tuck;
       listW = el.clientWidth;
-      listMaxH = parseFloat(getComputedStyle(el).maxHeight) || 0; // 'none' beside the note
+      listMaxH = Math.max(0, (parseFloat(style.maxHeight) || 0) - tuck); // 'none' beside the note
       syncScroll();
     };
     measure();
@@ -398,7 +405,8 @@
     void shownFolders.length;
     void columns;
     const row = listEl?.querySelector<HTMLElement>('[data-testid="note-item"]');
-    if (row && row.offsetHeight) rowH = row.offsetHeight;
+    // Without what an only row has under the note (see --tuck).
+    if (row && row.offsetHeight) rowH = row.offsetHeight - (parseFloat(getComputedStyle(row).paddingBottom) || 0);
     syncScroll(); // rows came or went, or moved into columns: the box may not have resized
   });
 
@@ -769,6 +777,15 @@
     /* No line beside the note: it read as a gap (as the one under a stacked
        list did); the note's own colour parts them. */
     height: 100%;
+    /* Above the note, the list runs on under the note's rounded top corners
+       by their radius, so the corners show the list (its rows as they
+       scroll by), not a wedge of the app's colour: the list is that much
+       taller, with that much room after its last row (or the last row
+       itself that much taller, see .item), and the note lies over it.
+       Nothing beside the note (here), and nothing when a banner sits
+       between the list and the note (at the end of these styles). */
+    --tuck: 0px;
+    margin-bottom: calc(-1 * var(--tuck));
   }
   .head {
     display: flex;
@@ -873,7 +890,10 @@
   .list {
     flex: 1;
     overflow-y: auto;
-    padding: 0;
+    padding: 0 0 var(--tuck);
+    /* A row brought into view stops clear of the note. (Also where the
+       script reads the tuck's size.) */
+    scroll-padding-bottom: var(--tuck);
     scrollbar-width: none;
   }
   .list::-webkit-scrollbar {
@@ -927,13 +947,15 @@
        is its own layer), full-screen draw pad included. Being after the
        rows in the page is enough to sit over them. */
     z-index: auto;
-    height: calc(var(--bar-h) / 2);
+    /* Half a row, as deep as ever where the note's edge crosses it; under
+       the note's corners it simply stays that deep. */
+    height: calc(var(--bar-h) / 2 + var(--tuck));
     pointer-events: none;
     background: linear-gradient(
       to bottom,
       rgb(0 0 0 / 0),
-      rgb(0 0 0 / calc(var(--list-shade) / 4)) 45%,
-      rgb(0 0 0 / var(--list-shade))
+      rgb(0 0 0 / calc(var(--list-shade) / 4)) calc(var(--bar-h) * 0.225),
+      rgb(0 0 0 / var(--list-shade)) calc(var(--bar-h) / 2)
     );
   }
   /* The row menu (right-click / long-press): a sticker like every menu. */
@@ -986,6 +1008,21 @@
   }
   .item:hover {
     background-color: var(--app-bg);
+  }
+  /* The last row runs on under the note's corners (--tuck, at the top): its
+     colour bar and its selection, so a list at its end meets the note the
+     way one that scrolls on does. In place of the room after the rows; what
+     is in the row stays where it was. One column only: in a grid the whole
+     last line of rows would have to grow. */
+  .list.cols-1:has(> .item:last-child) {
+    padding-bottom: 0;
+  }
+  .list.cols-1 > .item:last-child {
+    min-height: calc(var(--bar-h) + var(--tuck));
+    padding-bottom: var(--tuck);
+  }
+  .list.cols-1 > .item:last-child .swatch {
+    margin-bottom: calc(-1 * var(--tuck));
   }
   /* Selection in the note's own colour: the fill grows out of the swatch
      on the left to the full row, and the text takes the note's ink. A
@@ -1357,6 +1394,7 @@
      with them up to 30% of the window's height (then it scrolls), and
      never shorter than three rows; the note takes the rest. */
   :global(.app.stacked) > .sidebar {
+    --tuck: var(--note-top-radius);
     width: 100%;
     height: auto;
     flex: none;
@@ -1369,8 +1407,8 @@
        (the header is a bar, --bar-h tall),
        never under three rows. A search box or a sync/update banner adds
        to that rather than being squeezed out of sight. */
-    max-height: calc(0.3 * (100dvh - var(--safe-top, 0px)) - var(--bar-h));
-    min-height: calc(3 * var(--bar-h));
+    max-height: calc(0.3 * (100dvh - var(--safe-top, 0px)) - var(--bar-h) + var(--tuck));
+    min-height: calc(3 * var(--bar-h) + var(--tuck));
   }
   /* Columns only make sense in the wide strip. Rows keep their full-bleed
      look inside each column; the grid supplies the columns. */
@@ -1394,6 +1432,7 @@
   }
   @media (max-width: 700px) {
     .sidebar {
+      --tuck: var(--note-top-radius);
       width: 100%;
       min-width: 0;
       height: auto;
@@ -1407,11 +1446,17 @@
          (the header is a bar, --bar-h tall),
          never under three rows. A search box or a sync/update banner adds
          to that rather than being squeezed out of sight. */
-      max-height: calc(0.3 * (100dvh - var(--safe-top, 0px)) - var(--bar-h));
-      min-height: calc(3 * var(--bar-h));
+      max-height: calc(0.3 * (100dvh - var(--safe-top, 0px)) - var(--bar-h) + var(--tuck));
+      min-height: calc(3 * var(--bar-h) + var(--tuck));
     }
     :global(.note-open) > .sidebar {
       display: none;
     }
+  }
+  /* A banner under the list (an update, a sync problem) is what meets the
+     note then: nothing of it goes under the note. Last, and as weighty as
+     the stacked rule above, to win over both arrangements. */
+  :global(.app) > .sidebar:has(> .sync-err) {
+    --tuck: 0px;
   }
 </style>
