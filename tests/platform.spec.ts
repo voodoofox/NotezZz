@@ -142,6 +142,10 @@ test("own frame: the page rounds itself like a note, and the top bar leaves room
   let p = await pads();
   expect(p.head).toBeGreaterThanOrEqual(box.width);
   expect(p.note).toBe(6);
+  // (Above the note's foot there is no list: its lower corners are the window's.)
+  expect(
+    await page.evaluate(() => getComputedStyle(document.querySelector('[data-testid="note-pane"]')!).borderBottomLeftRadius)
+  ).toBe('0px');
   const plus = (await page.getByTestId('new-note').boundingBox())!;
   expect(plus.x + plus.width).toBeLessThanOrEqual(box.x);
   // Over Settings too: a window can always be closed.
@@ -159,6 +163,12 @@ test("own frame: the page rounds itself like a note, and the top bar leaves room
   p = await pads();
   expect(p.head).toBe(6);
   expect(p.note).toBeGreaterThanOrEqual(box.width);
+  // The note's fourth corner, at the foot of the list, is rounded there too.
+  const foot = () =>
+    page.evaluate(() =>
+      ['[data-testid="note-pane"]', '.toolbar'].map((sel) => getComputedStyle(document.querySelector(sel)!).borderBottomLeftRadius)
+    );
+  expect(await foot()).toEqual([look.note, look.note]);
   const inks = await page.evaluate(() => [
     getComputedStyle(document.querySelector('[data-testid="window-controls"]')!).color,
     getComputedStyle(document.querySelector('.topbar')!).color,

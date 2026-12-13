@@ -502,6 +502,19 @@
     border-top-left-radius: var(--note-top-radius);
     border-top-right-radius: var(--note-top-radius);
   }
+  /* Own frame (the Windows app), the note beside the list: its other three
+     corners are the window's or its own rounded top, so the one left, at
+     the foot of the list, is rounded too (the toolbar there takes it, like
+     the title strip above). Elsewhere a note's foot is a window's straight
+     edge, or the window's own corners. */
+  @media (min-width: 701px) {
+    :global(html.frameless .app:not(.stacked)) > .pane:not(.empty),
+    :global(html.frameless .app:not(.stacked)) > .pane:not(.empty)::before,
+    :global(html.frameless .app:not(.stacked)) > .pane:not(.empty)::after,
+    :global(html.frameless .app:not(.stacked)) > .pane :global(.toolbar) {
+      border-bottom-left-radius: var(--note-top-radius);
+    }
+  }
   /* The theme's light from below, ADDED to the note's colour (plus-lighter):
      the same lift on every colour, where a plain white overlay brightened
      dark notes far more than light ones. Under the note's contents. */
