@@ -108,6 +108,46 @@ body {
   overscroll-behavior-y: none;
 }
 
+/* ---- Own frame: the Windows app's main window ------------------------------
+   Windows rounds its own window frame at a fixed 8px. For corners like a
+   note's, the main window has no Windows frame at all (tauri.windows.conf:
+   no decorations, see-through, no shadow), as the stickies never had: the
+   page rounds itself, and draws minimise, maximise and close in its own top
+   bar (WindowControls). The class is set in app.html, before the first
+   paint; `maximized` by the page, where a window fills the screen and has
+   no corners. */
+:root {
+  /* Room the bar in the window's top right corner leaves for the window's
+     buttons. None where Windows (or the browser, or the phone) frames it. */
+  --winctl: 0px;
+}
+html.frameless {
+  background: transparent !important;
+  /* Three buttons, and a gap that sets them apart from the bar's own. */
+  --winctl: calc(3 * var(--btn) + 2 * var(--btn-gap) + 2 * var(--edge));
+  overflow: hidden; /* so the body's own clipping is the body's, not the window's */
+}
+html.frameless body {
+  background: transparent;
+  border-radius: var(--sticky-radius);
+  overflow: clip;
+  /* Everything in the page takes the corners, what is fixed to the window
+     too (Settings' shade, a menu, a toast). */
+  contain: paint;
+}
+/* The page's own colour, which the body can no longer be: a body's
+   background is painted over the whole window, corners and all. */
+html.frameless body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: var(--app-bg);
+}
+html.frameless.maximized body {
+  border-radius: 0;
+}
+
 body {
   font-family: var(--font-app);
   /* The spec weight. Bold text overrides this via font-weight:700. */

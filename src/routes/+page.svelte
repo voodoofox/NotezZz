@@ -15,6 +15,8 @@
   import Onboarding from '$lib/components/Onboarding.svelte';
   import QuickSwitcher from '$lib/components/QuickSwitcher.svelte';
   import UndoToast from '$lib/components/UndoToast.svelte';
+  import WindowControls from '$lib/components/WindowControls.svelte';
+  import { getPalette } from '$lib/palettes';
   import { page } from '$app/state';
   import { hasPriorAuth, isDriveAuthed, signIn, tokenExpiringSoon } from '$lib/drive/auth';
   import { scheduleUpdateChecks } from '$lib/update.svelte';
@@ -394,9 +396,50 @@
     authed = true;
     void boot();
   }
+
+  // ---- own frame: the Windows app's main window (app.css, "own frame") -------
+  const ownFrame = typeof document !== 'undefined' && document.documentElement.classList.contains('frameless');
+  let maximized = $state(false);
+  let innerW = $state(1000);
+  /** What the window's buttons sit on: the note's title bar, or the app's own colour. */
+  let controlsInk = $derived.by(() => {
+    const note = authed ? store.active : undefined;
+    const stacked = (store.settings.layout ?? 'top') === 'top';
+    const onNote = note && (innerW <= 700 ? store.mobileOpen : !stacked);
+    return onNote ? getPalette(note.paletteId).fg : 'var(--app-fg)';
+  });
+  onMount(() => {
+    if (!ownFrame || !isDesktop()) return;
+    let off: (() => void) | undefined;
+    let gone = false;
+    void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+      const win = getCurrentWindow();
+      // A window that fills the screen has no corners to round.
+      const look = async () => {
+        maximized = await win.isMaximized();
+        document.documentElement.classList.toggle('maximized', maximized);
+      };
+      await look();
+      const un = await win.onResized(() => void look());
+      if (gone) un();
+      else off = un;
+    });
+    return () => {
+      gone = true;
+      off?.();
+    };
+  });
 </script>
 
-<svelte:window onkeydown={onGlobalKey} />
+<svelte:window onkeydown={onGlobalKey} bind:innerWidth={innerW} />
+
+{#if ownFrame}
+  <WindowControls ink={controlsInk} {maximized} />
+  {#if !authed}
+    <!-- No bar of the app's on the sign-in screen: the window is moved by its top. -->
+    <div class="dragstrip" data-tauri-drag-region></div>
+  {/if}
+{/if}
 
 {#if authed}
   <main class="app" class:note-open={store.mobileOpen} class:stacked={(store.settings.layout ?? 'top') === 'top'}>
@@ -432,6 +475,19 @@
     /* Seen only in that strip: the colour of the app's top bar, so the
        status bar and the header read as one. */
     background: var(--app-panel);
+    /* Own frame (the Windows app): which bar is in the window's top right
+       corner, and so leaves room for the window's buttons. Beside the list,
+       the note's title bar; above the note (below), the list's header. */
+    --ctl-head: 0px;
+    --ctl-note: var(--winctl);
+  }
+  .dragstrip {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: var(--winctl);
+    height: var(--bar-h);
+    z-index: 100;
   }
   /* Phone: stacked split — list on top, note below; .note-open expands the
      note fullscreen. The panels size themselves (Sidebar/NotePane @media). */
@@ -448,5 +504,18 @@
      width. Same 30/70 split; the panels size themselves (Sidebar/NotePane). */
   .app.stacked {
     flex-direction: column;
+    --ctl-head: var(--winctl);
+    --ctl-note: 0px;
+  }
+  /* A narrow window is stacked whatever the setting; with the note full
+     screen there is no list, and the note's title bar is the top one. */
+  @media (max-width: 700px) {
+    .app {
+      --ctl-head: var(--winctl);
+      --ctl-note: 0px;
+    }
+    .app.note-open {
+      --ctl-note: var(--winctl);
+    }
   }
 </style>

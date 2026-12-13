@@ -566,7 +566,9 @@
     /* The title (2px into its input) in line with the note's text. */
     /* +1px at the bottom: as tall as a list row and the bottom toolbar
        (--bar-h), which each carry a 1px line. */
-    padding: var(--edge) var(--edge) calc(var(--edge) + 1px) calc(var(--text-inset) - 2px);
+    /* --ctl-note: room for the window's own buttons, where this bar is the
+       one in the window's top right corner (the page says so). */
+    padding: var(--edge) calc(var(--edge) + var(--ctl-note, 0px)) calc(var(--edge) + 1px) calc(var(--text-inset) - 2px);
     /* The title strip is the note's adhesive: as solid as the theme says.
        -color, not the shorthand: the shorthand would wipe a pattern's
        background-image, which these two variables tone down with it. */
@@ -650,7 +652,7 @@
       display: inline-flex;
     }
     .topbar {
-      padding: var(--edge) var(--edge) calc(var(--edge) + 1px);
+      padding: var(--edge) calc(var(--edge) + var(--ctl-note, 0px)) calc(var(--edge) + 1px) var(--edge);
     }
     .pane {
       flex: 1;

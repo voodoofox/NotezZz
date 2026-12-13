@@ -27,9 +27,18 @@
         var s = JSON.parse(localStorage.getItem('notezzz:cache:settings') || 'null');
         var t = (s && s.appTheme) || (localStorage.getItem('notezzz:settings')
           ? (JSON.parse(localStorage.getItem('notezzz:settings')).appTheme) : null);
+        // The Windows app's main window draws its own frame (app.css, "own
+        // frame"): the window is see-through and the page rounds its own
+        // corners, so nothing may paint the whole window, this colour
+        // included. Decided here, before anything is painted. (On the dev
+        // server, ?frameless shows the same in a browser, for the tests.)
+        var own = !/sticky/.test(location.pathname) &&
+          (('__TAURI_INTERNALS__' in window && /Windows/.test(navigator.userAgent)) ||
+            (location.hostname === 'localhost' && /[?&]frameless\b/.test(location.search)));
+        if (own) document.documentElement.classList.add('frameless');
         // The page's background before its stylesheet has loaded: the
         // header's colour, never a white frame.
-        document.documentElement.style.backgroundColor = t === 'dark' ? '#1e2127' : '#ffffff';
+        else document.documentElement.style.backgroundColor = t === 'dark' ? '#1e2127' : '#ffffff';
         if (t) {
           document.documentElement.dataset.theme = t;
           var m = document.querySelector('meta[name="theme-color"]');

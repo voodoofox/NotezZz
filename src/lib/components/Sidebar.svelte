@@ -461,7 +461,9 @@
 />
 
 <aside class="sidebar">
-  <div class="head">
+  <!-- The Windows app's own frame: the window is moved by this bar (and
+       maximised by a double click on it). Nothing anywhere else. -->
+  <div class="head" data-tauri-drag-region>
     <span class="brand">
       <Lockup height={24} />
       {#if syncShown}
@@ -794,8 +796,15 @@
     /* A bar like the note's: the buttons sit the edge in from its top,
        bottom and right, so the last one shares a centre line with each
        row's last button and the note's ⋯ below. As tall as --bar-h. */
-    padding: var(--edge) var(--edge) var(--edge) 12px;
+    /* --ctl-head: room for the window's own buttons, where this bar is
+       the one in the window's top right corner (the page says so). */
+    padding: var(--edge) calc(var(--edge) + var(--ctl-head, 0px)) var(--edge) 12px;
     border-bottom: 1px solid var(--app-border);
+  }
+  /* Own frame: a press on the logo is a press on the bar (the window is
+     dragged by the bar itself, not by what is in it). */
+  :global(html.frameless) .brand {
+    pointer-events: none;
   }
   .brand {
     display: inline-flex;

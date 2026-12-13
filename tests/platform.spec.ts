@@ -96,3 +96,72 @@ test('on a phone, a fullscreen note fills the whole screen', async ({ page }) =>
   ]);
   expect(Math.abs(pane!.height - app!.height)).toBeLessThan(2);
 });
+
+// The Windows app's main window draws its own frame: Windows rounds its own
+// at a fixed 8px, and the window's corners are a note's. The window itself
+// can't be driven from here; ?frameless (dev server only) shows its page.
+test("own frame: the page rounds itself like a note, and the top bar leaves room for the window's buttons", async ({ page }) => {
+  await page.route('**://accounts.google.com/**', (r) => r.abort());
+  // Framed by Windows, a browser or a phone: no buttons, no room for any.
+  await page.goto('/?local');
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page.getByTestId('new-note').click();
+  await expect(page.getByTestId('window-controls')).toHaveCount(0);
+  const pads = () =>
+    page.evaluate(() => ({
+      head: parseFloat(getComputedStyle(document.querySelector('.sidebar .head')!).paddingRight),
+      note: parseFloat(getComputedStyle(document.querySelector('.topbar')!).paddingRight),
+    }));
+  expect(await pads()).toEqual({ head: 6, note: 6 });
+
+  await page.setViewportSize({ width: 940, height: 620 });
+  await page.goto('/?local&frameless');
+  await expect(page.getByTestId('note-pane')).toBeVisible();
+  const ctl = page.getByTestId('window-controls');
+  await expect(ctl).toBeVisible();
+  // The page: see-through outside a note's corners, all four.
+  const look = await page.evaluate(() => {
+    const b = getComputedStyle(document.body);
+    return {
+      html: getComputedStyle(document.documentElement).backgroundColor,
+      body: b.backgroundColor,
+      radius: [b.borderTopLeftRadius, b.borderTopRightRadius, b.borderBottomLeftRadius, b.borderBottomRightRadius],
+      note: getComputedStyle(document.querySelector('[data-testid="note-pane"]')!).borderTopLeftRadius,
+    };
+  });
+  expect(look.html).toBe('rgba(0, 0, 0, 0)');
+  expect(look.body).toBe('rgba(0, 0, 0, 0)');
+  expect(look.radius).toEqual([look.note, look.note, look.note, look.note]);
+  expect(parseFloat(look.note)).toBeGreaterThan(10);
+  // The buttons: in the window's top right corner, over the list's header
+  // (the list is above the note), which leaves them room.
+  const box = (await ctl.boundingBox())!;
+  expect(box.y).toBe(0);
+  expect(Math.abs(box.x + box.width - 940)).toBeLessThan(0.5);
+  let p = await pads();
+  expect(p.head).toBeGreaterThanOrEqual(box.width);
+  expect(p.note).toBe(6);
+  const plus = (await page.getByTestId('new-note').boundingBox())!;
+  expect(plus.x + plus.width).toBeLessThanOrEqual(box.x);
+  // Over Settings too: a window can always be closed.
+  await page.getByTestId('open-settings').click();
+  expect(
+    await page.evaluate(() => {
+      const r = document.querySelector('[data-testid="win-close"]')!.getBoundingClientRect();
+      return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('[data-testid]')?.getAttribute('data-testid');
+    })
+  ).toBe('win-close');
+  // The list beside the note: the note's title bar is the top right one,
+  // and the buttons take its ink.
+  await page.getByTestId('set-layout').locator('[data-value="side"]').click();
+  await page.getByTestId('settings-close').click();
+  p = await pads();
+  expect(p.head).toBe(6);
+  expect(p.note).toBeGreaterThanOrEqual(box.width);
+  const inks = await page.evaluate(() => [
+    getComputedStyle(document.querySelector('[data-testid="window-controls"]')!).color,
+    getComputedStyle(document.querySelector('.topbar')!).color,
+  ]);
+  await expect.poll(async () => page.evaluate(() => getComputedStyle(document.querySelector('[data-testid="window-controls"]')!).color)).toBe(inks[1]);
+});
