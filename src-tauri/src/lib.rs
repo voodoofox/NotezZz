@@ -361,11 +361,18 @@ fn google_sign_out(app: tauri::AppHandle) -> Result<(), String> {
 /// Colour the main window's title bar like the app's own top bar, so the
 /// two read as one. Windows 11 only (DWM caption/text colours); elsewhere,
 /// and on older Windows, this quietly does nothing. Colours are #rrggbb.
+///
+/// And no border: Windows 11 draws a one-pixel line round every window, in
+/// a grey of its own, which stood out against the app's dark theme and ran
+/// down the side of every note in a colour that is none of the note's. The
+/// window keeps its shadow, which is what sets it off from what is behind.
 #[tauri::command]
 fn set_titlebar_color(window: tauri::Window, caption: String, text: String) -> Result<(), String> {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR};
+        use windows_sys::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE, DWMWA_TEXT_COLOR,
+        };
         // COLORREF is 0x00BBGGRR.
         fn colorref(hex: &str) -> Option<u32> {
             let h = hex.strip_prefix('#')?;
@@ -384,6 +391,10 @@ fn set_titlebar_color(window: tauri::Window, caption: String, text: String) -> R
             unsafe {
                 DwmSetWindowAttribute(hwnd.0 as _, attr as u32, &c as *const u32 as *const core::ffi::c_void, 4);
             }
+        }
+        let none: u32 = DWMWA_COLOR_NONE;
+        unsafe {
+            DwmSetWindowAttribute(hwnd.0 as _, DWMWA_BORDER_COLOR as u32, &none as *const u32 as *const core::ffi::c_void, 4);
         }
     }
     #[cfg(not(windows))]
