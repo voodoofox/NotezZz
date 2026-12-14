@@ -33,6 +33,10 @@ export class FakeDrive {
    *  search index does for a while after a file is made (a fetch by id and
    *  the changes feed still know them). */
   unlisted = new Set<string>();
+  /** Files the folder listing still shows as they were: the modified time
+   *  given here, not the one they have now (the index again; a fetch by id
+   *  and the changes feed say the new one). */
+  listedAs = new Map<string, string>();
   /** A wait before a download is answered: its content is read when it is
    *  asked for (as Drive does), and arrives after, as over a slow line. */
   holdDownload: ((f: DriveFile) => Promise<void> | undefined) | null = null;
@@ -179,7 +183,9 @@ export class FakeDrive {
           (!parent || f.parents.includes(parent)) &&
           (!mime || f.mimeType === mime)
       );
-      return json({ files: files.map(({ body: _b, ...meta }) => meta) });
+      return json({
+        files: files.map(({ body: _b, ...meta }) => ({ ...meta, modifiedTime: this.listedAs.get(meta.id) ?? meta.modifiedTime })),
+      });
     }
     if (path === '/drive/v3/files' && method === 'POST') {
       this.calls.push('mkdir');

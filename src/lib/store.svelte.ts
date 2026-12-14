@@ -18,6 +18,7 @@ import { mergeFolders, mergeSettings, patchSettings, sameSettings, settingsNewer
 import type { StorageBackend } from './storage/backend';
 import { isTauri, isDesktop } from './storage/backend';
 import { noteLabel } from './text';
+import { logDiag } from './diag';
 import { LocalBackend } from './storage/localBackend';
 import { openSticky, closeSticky, hideSticky, broadcastChange, onRemoteChange } from './desktop';
 
@@ -214,6 +215,11 @@ class AppStore {
 
   async #start() {
     this.#settingsChanged = false;
+    // Where a launch's time goes, for Diagnostics (a slow start on a phone
+    // can be read off the screen afterwards, step by step).
+    const began = performance.now();
+    const secs = (from: number) => ((performance.now() - from) / 1000).toFixed(1);
+    const steps: string[] = [];
     // A returning Drive user's notes are already on this device. Paint them
     // BEFORE anything that can touch the network: choosing the backend below
     // is a chunk fetch, and on a phone with a slow radio it can take the
@@ -252,6 +258,7 @@ class AppStore {
       return;
     }
     this.#clearReboot();
+    steps.push(`storage ${secs(began)}`);
     this.#starting = 'first load';
     const cloud = this.#backend.kind === 'drive';
     if (cloud && !this.#account) {
@@ -269,13 +276,22 @@ class AppStore {
     // replaces them when it lands. Kills the startup loading screen and the
     // late theme/palette flip.
     if (cloud) this.#paintCache();
+    // What this device read from Drive at earlier launches, file by file:
+    // with it the load below fetches what has changed, not every note again.
+    let mark = performance.now();
+    if (cloud) await this.#backend.useDeviceCache?.(this.#account);
+    steps.push(`kept copy ${secs(mark)}`);
     // Writes a previous page load never finished (closed mid-upload, offline)
     // go first, so the list we fetch below already reflects them where it can.
+    mark = performance.now();
     this.#outbox.restore();
     // Let them land before we read, or the list comes back without them and
     // the screen shows the old copy until the next poll. Bounded: offline,
     // they fail fast and the merge keeps them as pending instead.
     await this.#outbox.idle(3000);
+    steps.push(`unsent ${secs(mark)}`);
+    mark = performance.now();
+    let ended = 'failed';
     try {
       // Watchdog: whatever goes wrong below, "Loading…" may never be forever —
       // surface an error (with its Reconnect button) instead.
@@ -285,10 +301,13 @@ class AppStore {
       // (or took too long) this device never got them.
       const backend = this.#backend;
       const load = Promise.all([
-        backend.listNotes(),
-        backend.loadSettings().then((settings) => {
-          if (this.#backend === backend) this.#takeSettings(settings);
-        }),
+        backend.listNotes().finally(() => steps.push(`notes ${secs(mark)}`)),
+        backend
+          .loadSettings()
+          .finally(() => steps.push(`settings ${secs(mark)}`))
+          .then((settings) => {
+            if (this.#backend === backend) this.#takeSettings(settings);
+          }),
       ]);
       const watchdog = new Promise<never>((_, rej) =>
         setTimeout(() => rej(new Error('Loading timed out — check your connection and retry.')), 45_000)
@@ -299,9 +318,11 @@ class AppStore {
       if (!this.#outbox.busy) this.syncStatus = cloud ? 'synced' : 'local';
       this.#cacheNotes();
       this.#recovered();
+      ended = 'done';
     } catch (e) {
       this.#fail(e, this.notes.length > 0);
     }
+    if (cloud) logDiag(`START ${ended} in ${secs(began)}s: ${steps.join(', ')}`);
     this.loaded = true;
     this.#markReady();
   }

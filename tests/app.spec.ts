@@ -3280,6 +3280,129 @@ test.describe("Drive: a poll reads the changes feed", () => {
     await expect(page.getByTestId('note-item')).toHaveCount(1);
   });
 
+  // ---- what was read is kept on the device --------------------------------
+  // Every launch used to download every note again before one made on
+  // another device could show: 98 files on the account this was found on,
+  // most of a minute on a phone.
+  type Held = { files: number; token: string | null };
+  const held = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<Held>((resolve, reject) => {
+          const open = indexedDB.open('notezzz-drive');
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const tx = open.result.transaction(['files', 'meta']);
+            const count = tx.objectStore('files').count();
+            const token = tx.objectStore('meta').get('token');
+            tx.oncomplete = () => {
+              open.result.close();
+              resolve({ files: count.result, token: (token.result as string | undefined) ?? null });
+            };
+          };
+        })
+    );
+
+  test('a second launch fetches what changed since the first, not every note again', async ({ page }) => {
+    const drive = new FakeDrive();
+    for (let i = 1; i <= 6; i++) drive.putNote(note(`n${i}`, `Note ${i}`, i));
+    await openWithDrive(page, drive);
+    await expect(page.getByTestId('note-item')).toHaveCount(6);
+    expect(only(drive, 'download')).toBeGreaterThanOrEqual(6);
+    await expect.poll(async () => (await held(page)).files).toBe(6);
+    await expect.poll(async () => (await held(page)).token).not.toBeNull();
+    await expect(page.getByTestId('sync-arrows')).toHaveCount(0);
+
+    // Closed. A note is made on the PC, another edited there, a third deleted.
+    await page.goto('about:blank');
+    drive.putNote(note('n7', 'From the PC', 7));
+    drive.putNote(note('n2', 'Note 2, edited', 8));
+    drive.removeNote('n3');
+    drive.calls.length = 0;
+    await page.goto('/');
+    await expect(page.getByTestId('note-item').filter({ hasText: 'From the PC' })).toHaveCount(1);
+    await expect(page.getByTestId('note-item').filter({ hasText: 'Note 2, edited' })).toHaveCount(1);
+    await expect(page.getByTestId('note-item')).toHaveCount(6);
+    await expect(page.getByTestId('sync-arrows')).toHaveCount(0);
+    // Two files fetched: the new one and the edited one. The folders are
+    // not searched for again (one question by id: still there?), and the
+    // listing is still made, once, as the check.
+    expect(drive.calls.filter((c) => c === 'download' || c === 'find' || c === 'query' || c === 'list' || c === 'changes').sort()).toEqual(
+      ['changes', 'download', 'download', 'download', 'list'].sort() // the third download: settings.json
+    );
+    await expect(page.getByTestId('sync-error')).toHaveCount(0);
+
+    // Where the time went is in Diagnostics, for a phone to show.
+    await page.getByTestId('open-settings').click();
+    await expect(page.locator('pre.diag')).toContainText(/START done in \d+\.\ds: storage/);
+    await expect(page.locator('pre.diag')).toContainText(/NOTES first look \d+\.\ds: kept 6, place .*feed .*list .*fetched 2/);
+  });
+
+  test("a launch learns from the feed what the listing doesn't show yet", async ({ page }) => {
+    const drive = new FakeDrive();
+    const first = drive.putNote(note('n1', 'First', 1));
+    drive.putNote(note('n2', 'Second', 2));
+    await openWithDrive(page, drive);
+    await expect(page.getByTestId('note-item')).toHaveCount(2);
+    await expect.poll(async () => (await held(page)).token).not.toBeNull();
+    await expect.poll(async () => (await held(page)).files).toBe(2);
+
+    // Edited and made on the PC a moment before the phone is opened: the
+    // listing still has the first as it was, and the new one not at all.
+    // Judged by the listing alone, the copy kept here would pass for current.
+    await page.goto('about:blank');
+    drive.listedAs.set(first.id, first.modifiedTime);
+    drive.putNote(note('n1', 'First, edited just now', 3));
+    drive.unlisted.add(drive.putNote(note('n3', 'Made just now', 4)).id);
+    await page.goto('/');
+    await expect(page.getByTestId('note-item').filter({ hasText: 'First, edited just now' })).toHaveCount(1);
+    await expect(page.getByTestId('note-item').filter({ hasText: 'Made just now' })).toHaveCount(1);
+    await expect(page.getByTestId('note-item')).toHaveCount(3);
+  });
+
+  test('with no feed to go by, a launch from the kept copy lists the folder again within a minute or so', async ({ page }) => {
+    const drive = new FakeDrive();
+    const first = drive.putNote(note('n1', 'First', 1));
+    await openWithDrive(page, drive);
+    await expect(page.getByTestId('note-item')).toHaveCount(1);
+    await expect.poll(async () => (await held(page)).files).toBe(1);
+    await expect.poll(async () => (await held(page)).token).not.toBeNull();
+
+    await page.goto('about:blank');
+    drive.expireTokens = true; // the position kept from last time is refused
+    drive.listedAs.set(first.id, first.modifiedTime);
+    drive.putNote(note('n1', 'First, edited just now', 2));
+    await page.goto('/');
+    await expect(page.getByTestId('note-item')).toHaveCount(1);
+    await expect(page.getByTestId('sync-arrows')).toHaveCount(0);
+    drive.expireTokens = false;
+    drive.listedAs.clear(); // the index has caught up
+    drive.calls.length = 0;
+    await page.clock.install();
+    await page.clock.fastForward(61_000);
+    await syncAndSettle(page);
+    expect(only(drive, 'list')).toBe(1);
+    await expect(page.getByTestId('note-item').filter({ hasText: 'First, edited just now' })).toHaveCount(1);
+  });
+
+  test("another account's kept copy is thrown away, not read", async ({ page }) => {
+    const drive = new FakeDrive();
+    for (let i = 1; i <= 3; i++) drive.putNote(note(`n${i}`, `Note ${i}`, i));
+    await openWithDrive(page, drive);
+    await expect(page.getByTestId('note-item')).toHaveCount(3);
+    await expect.poll(async () => (await held(page)).files).toBe(3);
+
+    await page.goto('about:blank');
+    await page.addInitScript(() => localStorage.setItem('notezzz:acct', 'someone.else@example.com'));
+    drive.calls.length = 0;
+    await page.goto('/');
+    await expect(page.getByTestId('note-item')).toHaveCount(3);
+    await expect(page.getByTestId('sync-arrows')).toHaveCount(0);
+    // Everything fetched again, the folders looked for again.
+    expect(drive.calls.filter((c) => c === 'download').length).toBeGreaterThanOrEqual(3);
+    expect(only(drive, 'query')).toBeGreaterThan(0);
+  });
+
   test("this device's own writes come back through the feed as nothing to fetch", async ({ page }) => {
     const drive = new FakeDrive();
     drive.putNote(note('n1', 'Already there', 1)); // not an empty account: no welcome notes

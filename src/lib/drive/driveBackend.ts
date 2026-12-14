@@ -10,6 +10,8 @@ import { forgetGrant, getValidToken, markTokenStale, signIn } from './auth';
 import { isTauri } from '../storage/backend';
 import { desktopDropGrant, desktopToken, desktopTokenFresh } from './desktopAuth';
 import { DriveAccessError, isScopeRejection } from './driveAccess';
+import { FileCache, type Place } from './fileCache';
+import { logDiag } from '../diag';
 
 /** Token source: Rust-managed on desktop, GIS in the browser. */
 async function token(): Promise<string> {
@@ -29,7 +31,28 @@ const BIG = 120_000;
  *  a check that nothing the feed skipped is left stale or kept. */
 const FULL_LIST_EVERY = 5 * 60_000;
 
+/** How soon the folder is listed again after a listing that had only its
+ *  own word to go on (see #listFolder). */
+const RECHECK_AFTER = 60_000;
+
 type FileMeta = { id: string; name: string; modifiedTime: string };
+
+/** What the changes feed reported: the notes it saw change, as they are
+ *  now, and the files it saw go. */
+type Feed = { seen: Map<string, FileMeta>; gone: Set<string> };
+
+/** The longest a request has waited for its sign-in token since this was
+ *  last set to zero: one of the timings in Diagnostics. */
+let tokenWait = 0;
+
+/** The folder picked by hand in Settings, if one was. */
+function adoptedFolder(): string | null {
+  try {
+    return localStorage.getItem(FOLDER_ID_KEY);
+  } catch {
+    return null;
+  }
+}
 
 /** The Drive file id of each note this device has seen, shared by its
  *  windows and kept across launches. A window that opens for a note made a
@@ -47,7 +70,9 @@ function loadIds(): Map<string, string> {
 }
 
 async function authFetch(url: string, opts: RequestInit = {}, timeoutMs = 20_000): Promise<Response> {
+  const asked = performance.now();
   const tok = await token();
+  tokenWait = Math.max(tokenWait, performance.now() - asked);
   const withAuth = (t: string): RequestInit => ({
     ...opts,
     headers: { ...(opts.headers ?? {}), Authorization: `Bearer ${t}` },
@@ -109,6 +134,93 @@ export class DriveBackend implements StorageBackend {
   #settingsId: string | null = null;
   #ids = loadIds(); // noteId -> Drive fileId
 
+  // ---- this device's copy of what it has read (fileCache.ts) ---------------
+  #cache: FileCache | null = null;
+  #restoring: Promise<void> | null = null;
+  /** Where the notes were at an earlier launch, until that is checked. */
+  #place: Place | null = null;
+  /** Read or written since the device's copy was last written (null: gone). */
+  #dirty = new Map<string, { modifiedTime: string; note: Note } | null>();
+  #writing: Promise<void> = Promise.resolve();
+  /** The feed position and the place as last written there. */
+  #written = '';
+
+  /**
+   * Start from what this device read from Drive at earlier launches, and
+   * keep that copy up to date from here on. Before the first call to
+   * anything else; safe to call again. Without an account there is no copy
+   * (whose would it be?), and everything is fetched as it used to be.
+   */
+  useDeviceCache(account: string | null): Promise<void> {
+    return (this.#restoring ??= this.#restore(account));
+  }
+
+  async #restore(account: string | null) {
+    if (!account) return;
+    try {
+      const cache = await FileCache.open(account);
+      if (!cache) return;
+      const held = await cache.read();
+      for (const f of held.files) {
+        if (!this.#files.has(f.fileId)) this.#files.set(f.fileId, { modifiedTime: f.modifiedTime, note: f.note });
+      }
+      this.#changeToken ??= held.token;
+      this.#place = held.place;
+      this.#cache = cache;
+    } catch (e) {
+      console.warn('[NotezZz] file cache not read', e);
+    }
+  }
+
+  /** A file as Drive holds it at this modified time: into the cache. */
+  #hold(fileId: string, modifiedTime: string, note: Note) {
+    const entry = { modifiedTime, note };
+    this.#files.set(fileId, entry);
+    this.#dirty.set(fileId, entry);
+  }
+
+  #unhold(fileId: string) {
+    if (this.#files.delete(fileId)) this.#dirty.set(fileId, null);
+  }
+
+  /**
+   * Write what has changed to the device's copy. `landed`: a look at Drive
+   * has ended well, so the feed position goes with it (in one write with
+   * the files it vouches for, or not at all), and where the notes are.
+   * One write at a time: one that failed puts its files back for the next.
+   */
+  #persist(landed = false) {
+    const cache = this.#cache;
+    if (!cache) {
+      this.#dirty.clear();
+      return;
+    }
+    const token = this.#changeToken;
+    const place: Place | null =
+      this.#folderId && this.#notesFolderId
+        ? { adopted: adoptedFolder(), folderId: this.#folderId, notesFolderId: this.#notesFolderId, settingsId: this.#settingsId }
+        : null;
+    const stamp = JSON.stringify([token, place]);
+    const withPosition = landed && stamp !== this.#written;
+    if (this.#dirty.size === 0 && !withPosition) return;
+    this.#writing = this.#writing.then(async () => {
+      const batch = this.#dirty;
+      this.#dirty = new Map();
+      const put = [];
+      const drop = [];
+      for (const [fileId, entry] of batch) {
+        if (entry) put.push({ fileId, ...entry });
+        else drop.push(fileId);
+      }
+      const ok = await cache.write({ put, drop, ...(withPosition ? { token, ...(place ? { place } : {}) } : {}) });
+      if (ok) {
+        if (withPosition) this.#written = stamp;
+      } else {
+        for (const [fileId, entry] of batch) if (!this.#dirty.has(fileId)) this.#dirty.set(fileId, entry);
+      }
+    });
+  }
+
   #know(noteId: string, fileId: string) {
     this.#ids.set(noteId, fileId);
     this.#rememberIds();
@@ -129,6 +241,7 @@ export class DriveBackend implements StorageBackend {
   // same failure, and nothing synced until it was closed and opened again.
   async #folder(): Promise<string> {
     if (this.#folderId) return this.#folderId;
+    if (await this.#remembered()) return this.#folderId!;
     if (!this.#folderPromise) {
       const looking = this.#resolveFolder();
       this.#folderPromise = looking;
@@ -136,6 +249,35 @@ export class DriveBackend implements StorageBackend {
     }
     this.#folderId = await this.#folderPromise;
     return this.#folderId;
+  }
+
+  /**
+   * The folders as an earlier launch found them, if the notes folder is
+   * still there, in its place and not in the bin: one request by id.
+   * Finding them again is three searches and a listing, one after the
+   * other, before the first note can be asked for: a second or two on a
+   * phone, at every launch. Asked once; anything but a clear yes (no
+   * connection too) leaves it to the search, whose failure the caller sees.
+   */
+  #rememberedCheck: Promise<boolean> | null = null;
+  #remembered(): Promise<boolean> {
+    return (this.#rememberedCheck ??= this.#checkRemembered());
+  }
+
+  async #checkRemembered(): Promise<boolean> {
+    await this.#restoring;
+    const place = this.#place;
+    if (!place || place.adopted !== adoptedFolder()) return false;
+    try {
+      const meta = await this.#fileMeta(place.notesFolderId);
+      if (!meta || meta.trashed || !meta.parents?.includes(place.folderId)) return false;
+    } catch {
+      return false;
+    }
+    this.#folderId = place.folderId;
+    this.#notesFolderId = place.notesFolderId;
+    this.#settingsId ??= place.settingsId;
+    return true;
   }
 
   async #resolveFolder(): Promise<string> {
@@ -197,6 +339,7 @@ export class DriveBackend implements StorageBackend {
 
   async #notesFolder(): Promise<string> {
     if (this.#notesFolderId) return this.#notesFolderId;
+    if (await this.#remembered()) return this.#notesFolderId!;
     if (!this.#notesFolderPromise) {
       const looking = this.#resolveNotesFolder();
       this.#notesFolderPromise = looking;
@@ -293,36 +436,83 @@ export class DriveBackend implements StorageBackend {
    * the whole folder; and before that, re-downloaded every note in full,
    * base64 images and voice memos included: about a megabyte per poll per
    * window on a sixteen-note account.
+   *
+   * It outlives the page (useDeviceCache): a launch starts from the copy an
+   * earlier one left on the device, and fetches what has changed since.
    */
   #files = new Map<string, { modifiedTime: string; note: Note }>();
 
   /**
-   * Where this device last looked in the changes feed. Unset until a full
-   * listing has filled the cache, and dropped when Drive will no longer
-   * resume from it (too old), so the next poll lists in full again.
+   * Where this device last looked in the changes feed: what it holds is
+   * good up to there. Kept between launches with the files. Unset until a
+   * full listing has filled the cache, and dropped when Drive will no
+   * longer resume from it (too old), so the next poll lists in full again.
    */
   #changeToken: string | null = null;
   /** When the folder was last listed in full. */
   #listedAt = 0;
+  /** Whether this window has looked at Drive yet. */
+  #looked = false;
 
   async listNotes(): Promise<Note[]> {
+    // Where the time went, for Diagnostics: the first look of a launch, and
+    // any later one that was slow. (A phone has no other way to say.)
+    const began = performance.now();
+    const first = !this.#looked;
+    this.#looked = true;
+    tokenWait = 0;
+    const laps: string[] = [];
+    let mark = began;
+    const lap = (what: string) => {
+      const now = performance.now();
+      laps.push(`${what} ${((now - mark) / 1000).toFixed(1)}`);
+      mark = now;
+    };
+    let ended = 'failed after';
+    try {
+      const notes = await this.#look(lap);
+      ended = '';
+      return notes;
+    } finally {
+      const total = performance.now() - began;
+      if (first || total >= 2000) {
+        const signIn = tokenWait >= 100 ? `; sign-in ${(tokenWait / 1000).toFixed(1)} of it` : '';
+        logDiag(`NOTES ${first ? 'first look ' : ''}${ended ? ended + ' ' : ''}${(total / 1000).toFixed(1)}s: ${laps.join(', ')}${signIn}`);
+      }
+    }
+  }
+
+  async #look(lap: (what: string) => void): Promise<Note[]> {
+    await this.#restoring;
+    const kept = this.#files.size;
     const folderId = await this.#notesFolder();
+    lap(`kept ${kept}, place`);
     // The feed is prompt where the folder listing is not: a listing comes
     // from Drive's search index, and a file made on another device could
     // take half a minute or more to appear in it (the phone showed a note
     // the PC had made some 40 s later). The listing stays as the check:
     // at the start, every few minutes, and whenever the feed won't resume.
-    let changed: FileMeta[] | null = null;
-    if (this.#changeToken && Date.now() - this.#listedAt < FULL_LIST_EVERY) {
-      changed = await this.#readChanges(folderId);
+    // The feed is read then too, first: it knows what the index does not
+    // know yet, and the listing is corrected by it.
+    let feed: Feed | null = null;
+    if (this.#changeToken) {
+      feed = await this.#readChanges(folderId);
+      lap('feed');
     }
-    if (!changed) changed = await this.#listFolder(folderId);
+    let changed: FileMeta[];
+    if (!feed || Date.now() - this.#listedAt >= FULL_LIST_EVERY) {
+      changed = await this.#listFolder(folderId, feed);
+      lap('list');
+    } else {
+      changed = [...feed.seen.values()].filter((f) => this.#files.get(f.id)?.modifiedTime !== f.modifiedTime);
+    }
     // A few at a time: all at once split a phone's bandwidth until the big
     // ones couldn't finish.
-    const results: Array<'ok' | 'failed' | 'failed-net' | 'corrupt'> = [];
+    const results: Array<'ok' | 'gone' | 'failed' | 'failed-net' | 'corrupt'> = [];
     for (let i = 0; i < changed.length; i += 3) {
       results.push(...(await Promise.all(changed.slice(i, i + 3).map((f) => this.#download(f)))));
     }
+    if (changed.length) lap(`fetched ${changed.length} in`);
     const failed = results.filter((r) => r === 'failed' || r === 'failed-net').length;
     // A file that couldn't be downloaded is NOT a file that was deleted. If we
     // returned the partial list, the store would drop the note, close its
@@ -333,6 +523,9 @@ export class DriveBackend implements StorageBackend {
       // The feed has moved past these files: the next poll lists in full,
       // where they still differ from the cache and are tried again.
       this.#changeToken = null;
+      // What did arrive is kept for the next launch; the feed position on
+      // the device stays where it was, before these files.
+      this.#persist();
       const err = new Error(`Couldn't download ${failed} note(s) — will retry`);
       err.name = results.every((r) => r !== 'failed') ? 'NetworkError' : 'RetryableError';
       throw err;
@@ -352,7 +545,7 @@ export class DriveBackend implements StorageBackend {
       } else stale.push(fileId);
     }
     if (stale.length) {
-      for (const id of stale) this.#files.delete(id);
+      for (const id of stale) this.#unhold(id);
       void Promise.allSettled(
         stale.map((id) => authFetch(`${API}/files/${id}`, { method: 'DELETE' }))
       );
@@ -364,6 +557,7 @@ export class DriveBackend implements StorageBackend {
       if (!note.deleted) notes.push(note);
     }
     this.#rememberIds();
+    this.#persist(true);
     return notes.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
@@ -372,19 +566,30 @@ export class DriveBackend implements StorageBackend {
    * listing are forgotten. Returns the files to download. The feed's
    * starting point is taken BEFORE the listing, so a change landing between
    * the two is reported again (and found unchanged) rather than missed.
+   *
+   * `feed`: what the changes feed reported just before, when it could be
+   * read. It is the newer word: a listing can still show a file as it was
+   * half a minute ago (its old modified time, which is how a cached copy is
+   * judged up to date), or show one that has since gone.
    */
-  async #listFolder(folderId: string): Promise<FileMeta[]> {
-    let start: string | null = null;
-    try {
-      const res = await authFetch(`${API}/changes/startPageToken`);
-      start = ((await res.json()) as { startPageToken?: string }).startPageToken ?? null;
-    } catch (e) {
-      // Without a starting point every poll lists in full, as it used to;
-      // the listing below says whether Drive is reachable at all.
-      console.warn('[NotezZz] changes feed unavailable, listing instead', e);
+  async #listFolder(folderId: string, feed: Feed | null): Promise<FileMeta[]> {
+    // Held already, and nothing but the listing to say it is current: a
+    // change of the last moments can pass for no change. Looked at again
+    // soon, with the feed alongside by then, rather than in five minutes.
+    const blind = !feed && this.#files.size > 0;
+    let start: string | null = this.#changeToken;
+    if (!start) {
+      try {
+        const res = await authFetch(`${API}/changes/startPageToken`);
+        start = ((await res.json()) as { startPageToken?: string }).startPageToken ?? null;
+      } catch (e) {
+        // Without a starting point every poll lists in full, as it used to;
+        // the listing below says whether Drive is reachable at all.
+        console.warn('[NotezZz] changes feed unavailable, listing instead', e);
+      }
     }
     const q = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
-    const listed: FileMeta[] = [];
+    let listed: FileMeta[] = [];
     let pageToken: string | undefined;
     do {
       const page = pageToken ? `&pageToken=${pageToken}` : '';
@@ -396,6 +601,11 @@ export class DriveBackend implements StorageBackend {
       pageToken = body.nextPageToken;
     } while (pageToken);
 
+    if (feed) {
+      listed = listed.filter((f) => !feed.gone.has(f.id)).map((f) => feed.seen.get(f.id) ?? f);
+      const there = new Set(listed.map((f) => f.id));
+      for (const f of feed.seen.values()) if (!there.has(f.id)) listed.push(f);
+    }
     const liveIds = new Set(listed.map((f) => f.id));
     // A file this device knows that the listing lacks is not necessarily
     // gone: the listing is a search, and a file made moments ago, here or
@@ -413,18 +623,19 @@ export class DriveBackend implements StorageBackend {
       } else this.#forgetFile(id);
     }
     this.#changeToken = start;
-    this.#listedAt = Date.now();
+    this.#listedAt = blind ? Date.now() - FULL_LIST_EVERY + RECHECK_AFTER : Date.now();
     return listed.filter((f) => this.#files.get(f.id)?.modifiedTime !== f.modifiedTime);
   }
 
   /**
-   * What moved since the last poll, from Drive's changes feed: the notes
-   * to download, with files trashed, deleted or moved out of the folder
-   * forgotten on the way. Null when Drive no longer honours the token: the
-   * caller lists in full instead. Other failures (the network, Drive
-   * itself) are the caller's, as a listing's would be.
+   * What moved since the last look (the last poll, or the last launch),
+   * from Drive's changes feed: the notes that changed, as they are now,
+   * and the files trashed, deleted or moved out of the folder, forgotten
+   * on the way. Null when Drive no longer honours the token: the caller
+   * lists in full instead. Other failures (the network, Drive itself) are
+   * the caller's, as a listing's would be.
    */
-  async #readChanges(folderId: string): Promise<FileMeta[] | null> {
+  async #readChanges(folderId: string): Promise<Feed | null> {
     type Change = {
       fileId: string;
       removed?: boolean;
@@ -433,6 +644,7 @@ export class DriveBackend implements StorageBackend {
     // A file changed more than once since last time is in the feed more
     // than once: only where it ended up counts.
     const seen = new Map<string, FileMeta>();
+    const gone = new Set<string>();
     let token = this.#changeToken!;
     for (;;) {
       let body: { changes?: Change[]; nextPageToken?: string; newStartPageToken?: string };
@@ -451,9 +663,12 @@ export class DriveBackend implements StorageBackend {
         const f = c.file;
         const ours =
           !c.removed && f && !f.trashed && (f.parents ?? []).includes(folderId) && String(f.name).endsWith('.json');
-        if (ours) seen.set(f.id, { id: f.id, name: f.name, modifiedTime: f.modifiedTime });
-        else {
+        if (ours) {
+          seen.set(f.id, { id: f.id, name: f.name, modifiedTime: f.modifiedTime });
+          gone.delete(f.id);
+        } else {
           seen.delete(c.fileId);
+          gone.add(c.fileId);
           this.#forgetFile(c.fileId);
         }
       }
@@ -463,14 +678,14 @@ export class DriveBackend implements StorageBackend {
       }
       token = body.nextPageToken;
     }
-    // Held already at that modified time (this device's own writes among
-    // them) means nothing to fetch.
-    return [...seen.values()].filter((f) => this.#files.get(f.id)?.modifiedTime !== f.modifiedTime);
+    // (Held already at that modified time, this device's own writes among
+    // them, means nothing to fetch: the caller's to sort out.)
+    return { seen, gone };
   }
 
   /** A file that is gone, trashed or no longer a note: out of the cache. */
   #forgetFile(fileId: string) {
-    this.#files.delete(fileId);
+    this.#unhold(fileId);
     for (const [noteId, id] of this.#ids) if (id === fileId) this.#ids.delete(noteId);
     this.#rememberIds();
   }
@@ -488,8 +703,9 @@ export class DriveBackend implements StorageBackend {
     }
   }
 
-  /** Fetch one file into the cache. Retries once; a corrupt file is skipped. */
-  async #download(f: { id: string; modifiedTime: string }): Promise<'ok' | 'failed' | 'failed-net' | 'corrupt'> {
+  /** Fetch one file into the cache. Retries once; a corrupt file is skipped,
+   *  and one that is no longer there (the listing runs behind) is forgotten. */
+  async #download(f: { id: string; modifiedTime: string }): Promise<'ok' | 'gone' | 'failed' | 'failed-net' | 'corrupt'> {
     let net = true;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -500,13 +716,17 @@ export class DriveBackend implements StorageBackend {
           note = JSON.parse(text) as Note;
         } catch {
           console.warn('[NotezZz] skipping unreadable note file', f.id);
-          this.#files.delete(f.id);
+          this.#unhold(f.id);
           return 'corrupt';
         }
         if (!note?.id) return 'corrupt';
-        this.#files.set(f.id, { modifiedTime: f.modifiedTime, note });
+        this.#hold(f.id, f.modifiedTime, note);
         return 'ok';
       } catch (e) {
+        if (isGone(e)) {
+          this.#forgetFile(f.id);
+          return 'gone';
+        }
         // A timeout or a dropped connection, or something Drive refused?
         const name = (e as { name?: string } | null)?.name ?? '';
         net = net && (name === 'TimeoutError' || name === 'AbortError' || e instanceof TypeError);
@@ -556,7 +776,8 @@ export class DriveBackend implements StorageBackend {
     const have = this.#files.get(fileId);
     if (modifiedTime && have?.modifiedTime === modifiedTime) return have.note;
     const got = await this.#download({ id: fileId, modifiedTime });
-    if (got === 'corrupt') return null; // unreadable: ours replaces it
+    this.#persist();
+    if (got === 'corrupt' || got === 'gone') return null; // unreadable, or deleted meanwhile: ours replaces it
     if (got !== 'ok') {
       const err = new Error(`Couldn't read note ${id} before saving it — will retry`);
       err.name = got === 'failed-net' ? 'NetworkError' : 'RetryableError';
@@ -584,7 +805,8 @@ export class DriveBackend implements StorageBackend {
     }
     this.#know(note.id, fileId);
     // Our own write must not look like a remote change on the next poll.
-    this.#files.set(fileId, { modifiedTime, note });
+    this.#hold(fileId, modifiedTime, note);
+    this.#persist();
   }
 
   async deleteNote(id: string): Promise<void> {
@@ -596,7 +818,8 @@ export class DriveBackend implements StorageBackend {
       } catch (e) {
         if (!isGone(e)) throw e; // deleted already, from another device: done
       }
-      this.#files.delete(fileId);
+      this.#unhold(fileId);
+      this.#persist();
     }
     this.#ids.delete(id);
     this.#rememberIds();
@@ -605,29 +828,51 @@ export class DriveBackend implements StorageBackend {
   /** settings.json's modified time when this device last read or wrote it. */
   #settingsSeen: string | null = null;
 
-  async loadSettings(): Promise<Settings | null> {
+  /**
+   * settings.json and its modified time; null when there is none. Its id is
+   * remembered between launches now, so it is no longer certain to be the
+   * file a search would find: one that is gone or in the bin is forgotten
+   * and looked up by name again.
+   */
+  async #settingsFile(): Promise<{ id: string; modifiedTime: string | null } | null> {
     const folderId = await this.#folder();
-    const id = this.#settingsId ?? (await this.#findByName('settings.json', folderId));
-    if (!id) return null;
-    this.#settingsId = id;
-    const meta = await authFetch(`${API}/files/${id}?fields=modifiedTime`);
-    const { modifiedTime } = (await meta.json()) as { modifiedTime?: string };
-    const res = await authFetch(`${API}/files/${id}?alt=media`, {}, BIG);
+    for (;;) {
+      const remembered = this.#settingsId;
+      const id = remembered ?? (await this.#findByName('settings.json', folderId));
+      if (!id) return null;
+      let meta: { modifiedTime?: string; trashed?: boolean } | null = null;
+      try {
+        const res = await authFetch(`${API}/files/${id}?fields=modifiedTime,trashed`);
+        meta = (await res.json()) as { modifiedTime?: string; trashed?: boolean };
+      } catch (e) {
+        if (!remembered || !isGone(e)) throw e;
+      }
+      if (meta && !(remembered && meta.trashed)) {
+        this.#settingsId = id;
+        return { id, modifiedTime: meta.modifiedTime ?? null };
+      }
+      this.#settingsId = null;
+    }
+  }
+
+  async #readSettings(file: { id: string; modifiedTime: string | null }): Promise<Settings> {
+    const res = await authFetch(`${API}/files/${file.id}?alt=media`, {}, BIG);
     const settings = (await res.json()) as Settings;
-    this.#settingsSeen = modifiedTime ?? null;
+    this.#settingsSeen = file.modifiedTime;
     return settings;
+  }
+
+  async loadSettings(): Promise<Settings | null> {
+    const file = await this.#settingsFile();
+    return file ? this.#readSettings(file) : null;
   }
 
   /** One small request; the file itself only when someone else wrote it. */
   async storedSettings(): Promise<Settings | null | 'seen'> {
-    const folderId = await this.#folder();
-    const id = this.#settingsId ?? (await this.#findByName('settings.json', folderId));
-    if (!id) return null;
-    this.#settingsId = id;
-    const meta = await authFetch(`${API}/files/${id}?fields=modifiedTime`);
-    const { modifiedTime } = (await meta.json()) as { modifiedTime?: string };
-    if (modifiedTime && modifiedTime === this.#settingsSeen) return 'seen';
-    return this.loadSettings();
+    const file = await this.#settingsFile();
+    if (!file) return null;
+    if (file.modifiedTime && file.modifiedTime === this.#settingsSeen) return 'seen';
+    return this.#readSettings(file);
   }
 
   async saveSettings(settings: Settings): Promise<void> {
