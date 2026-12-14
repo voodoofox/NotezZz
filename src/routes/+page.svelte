@@ -269,7 +269,7 @@
         sharedText = pending;
         // Fills the "append to…" list from cache on the first frame. Drive
         // users only: local mode must never be shown another account's notes.
-        if (hasPriorAuth()) store.showCachedNotes();
+        if (hasPriorAuth()) await store.showCachedNotes();
       }
     } catch {
       /* private mode */

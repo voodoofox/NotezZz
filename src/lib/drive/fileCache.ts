@@ -18,6 +18,7 @@
 // time alone, which entries are out of date.
 
 import type { Note } from '../types';
+import { META, asked, done, openOwned, patient } from '../deviceDb';
 
 export interface HeldFile {
   fileId: string;
@@ -51,51 +52,8 @@ export interface CacheWrite {
 
 const DB_NAME = 'notezzz-drive';
 const FILES = 'files';
-const META = 'meta';
-/** A database that neither opens nor fails must not hold a launch up. */
-const PATIENCE = 4000;
 
 type Row = { fileId: string; modifiedTime: string; json: string };
-
-function done(tx: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error ?? new Error('aborted'));
-  });
-}
-
-function asked<T>(req: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-function patient<T>(work: Promise<T>): Promise<T> {
-  return Promise.race([
-    work,
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('file cache: no answer')), PATIENCE)),
-  ]);
-}
-
-function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(FILES)) db.createObjectStore(FILES, { keyPath: 'fileId' });
-      if (!db.objectStoreNames.contains(META)) db.createObjectStore(META);
-    };
-    req.onsuccess = () => {
-      // Another window upgrading it one day must not be kept waiting.
-      req.result.onversionchange = () => req.result.close();
-      resolve(req.result);
-    };
-    req.onerror = () => reject(req.error);
-    req.onblocked = () => reject(new Error('file cache: blocked'));
-  });
-}
 
 export class FileCache {
   #db: IDBDatabase;
@@ -110,23 +68,8 @@ export class FileCache {
    * first: it is only ever read by the account it was made for.
    */
   static async open(account: string): Promise<FileCache | null> {
-    if (typeof indexedDB === 'undefined') return null;
-    try {
-      const db = await patient(openDb());
-      const tx = db.transaction([FILES, META], 'readwrite');
-      const meta = tx.objectStore(META);
-      const owner = await asked(meta.get('owner'));
-      if (owner !== account) {
-        tx.objectStore(FILES).clear();
-        meta.clear();
-        meta.put(account, 'owner');
-      }
-      await patient(done(tx));
-      return new FileCache(db);
-    } catch (e) {
-      console.warn('[NotezZz] no file cache on this device', e);
-      return null;
-    }
+    const db = await openOwned(DB_NAME, { [FILES]: 'fileId' }, account);
+    return db ? new FileCache(db) : null;
   }
 
   async read(): Promise<Held> {

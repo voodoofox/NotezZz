@@ -3403,6 +3403,90 @@ test.describe("Drive: a poll reads the changes feed", () => {
     expect(only(drive, 'query')).toBeGreaterThan(0);
   });
 
+  // ---- the list a launch shows at once --------------------------------------
+  // It was one string in localStorage, which holds some five million
+  // characters for the whole app: an account with photos in its notes was
+  // at 3.6 million. Past that the write failed without a word, and every
+  // launch would have shown the list of the day it last fitted.
+  const keptList = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<string[]>((resolve, reject) => {
+          const open = indexedDB.open('notezzz-list');
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            if (!open.result.objectStoreNames.contains('notes')) return resolve([]);
+            const all = open.result.transaction('notes').objectStore('notes').getAll();
+            all.onsuccess = () => {
+              open.result.close();
+              resolve((all.result as { title: string }[]).map((n) => n.title).sort());
+            };
+          };
+        })
+    );
+
+  test('the list shown at launch is kept note by note, however much the notes hold', async ({ page }) => {
+    const drive = new FakeDrive();
+    const line = { offline: false };
+    // Six notes of over a million characters each: more than localStorage takes.
+    for (let i = 1; i <= 6; i++) {
+      drive.putNote({ ...note(`n${i}`, `Big ${i}`, i), contentHtml: `<p>${'photo '.repeat(190_000)}</p>` });
+    }
+    await openWithDrive(page, drive, line);
+    await expect(page.getByTestId('note-item')).toHaveCount(6);
+    await expect.poll(() => keptList(page)).toEqual(['Big 1', 'Big 2', 'Big 3', 'Big 4', 'Big 5', 'Big 6']);
+    expect(await page.evaluate(() => localStorage.getItem('notezzz:cache:notes'))).toBeNull();
+
+    // An edit is in the kept list without the others being written again.
+    await page.getByTestId('note-item').filter({ hasText: 'Big 2' }).click();
+    await page.getByTestId('title-input').fill('Big 2, renamed');
+    await expect.poll(() => keptList(page)).toContain('Big 2, renamed');
+    await expect.poll(() => drive.noteBody('n2')?.title).toBe('Big 2, renamed');
+    await expect(page.getByTestId('sync-arrows')).toHaveCount(0);
+
+    // Opened with no connection: all six are there, the edit among them.
+    line.offline = true;
+    const failed = page.waitForEvent('requestfailed', (r) => r.url().includes('googleapis.com'));
+    await page.reload();
+    await failed;
+    await expect(page.getByTestId('note-item')).toHaveCount(6);
+    await expect(page.getByTestId('note-item').filter({ hasText: 'Big 2, renamed' })).toHaveCount(1);
+
+    // One deleted here leaves the kept list too.
+    line.offline = false;
+    await page.evaluate(() => void window.dispatchEvent(new Event('online')));
+    await expect(page.getByTestId('sync-error')).toHaveCount(0);
+    type Hook = { __nzStore: { remove(id: string): Promise<void> } };
+    await page.evaluate(() => void (window as unknown as Hook).__nzStore.remove('n6'));
+    await expect.poll(() => keptList(page)).toEqual(['Big 1', 'Big 2, renamed', 'Big 3', 'Big 4', 'Big 5']);
+  });
+
+  test('the list kept the old way is carried over at the first launch, then removed', async ({ page }) => {
+    const drive = new FakeDrive();
+    const line = { offline: true };
+    drive.putNote(note('n1', 'First', 1));
+    drive.putNote(note('n2', 'Second', 2));
+    await page.addInitScript((kept) => {
+      if (sessionStorage.getItem('seeded')) return;
+      sessionStorage.setItem('seeded', '1');
+      localStorage.setItem('notezzz:cache:account', 'me@example.com');
+      localStorage.setItem('notezzz:cache:notes', kept);
+    }, JSON.stringify([note('n1', 'First', 1), note('n2', 'Second', 2)]));
+    // No connection yet: what shows is the old copy.
+    await openWithDrive(page, drive, line);
+    await expect(page.getByTestId('note-item')).toHaveCount(2);
+
+    line.offline = false;
+    await page.evaluate(() => void window.dispatchEvent(new Event('online')));
+    await expect.poll(() => keptList(page), { timeout: 15_000 }).toEqual(['First', 'Second']);
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('notezzz:cache:notes'))).toBeNull();
+
+    // And from then on a launch reads the new one.
+    line.offline = true;
+    await page.reload();
+    await expect(page.getByTestId('note-item')).toHaveCount(2);
+  });
+
   test("this device's own writes come back through the feed as nothing to fetch", async ({ page }) => {
     const drive = new FakeDrive();
     drive.putNote(note('n1', 'Already there', 1)); // not an empty account: no welcome notes

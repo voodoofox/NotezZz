@@ -1187,6 +1187,13 @@
     padding: 18px 0;
     font-size: 14px;
     color: var(--app-muted);
+    /* Not for the blink of an eye a launch takes to read the kept list. */
+    animation: loadrow-late 0.2s 0.3s both;
+  }
+  @keyframes loadrow-late {
+    from {
+      opacity: 0;
+    }
   }
   .spin {
     width: 14px;

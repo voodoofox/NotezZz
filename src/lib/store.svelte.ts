@@ -19,6 +19,7 @@ import type { StorageBackend } from './storage/backend';
 import { isTauri, isDesktop } from './storage/backend';
 import { noteLabel } from './text';
 import { logDiag } from './diag';
+import { ListCache } from './listCache';
 import { LocalBackend } from './storage/localBackend';
 import { openSticky, closeSticky, hideSticky, broadcastChange, onRemoteChange } from './desktop';
 
@@ -84,7 +85,8 @@ async function pickBackend(): Promise<StorageBackend> {
   return new LocalBackend();
 }
 
-/** Local mirror of Drive notes so startup renders instantly from cache. */
+/** Where the list was kept before it moved to the device's database
+ *  (listCache.ts): read once more, to carry it over, and then removed. */
 const CACHE_KEY = 'notezzz:cache:notes';
 /** Cached settings — theme/palette apply immediately, not after the network. */
 const SETTINGS_CACHE_KEY = 'notezzz:cache:settings';
@@ -215,6 +217,7 @@ class AppStore {
 
   async #start() {
     this.#settingsChanged = false;
+    this.#landed = false;
     // Where a launch's time goes, for Diagnostics (a slow start on a phone
     // can be read off the screen afterwards, step by step).
     const began = performance.now();
@@ -228,7 +231,7 @@ class AppStore {
     if (!isTauri()) {
       const { hasPriorAuth } = await import('./drive/auth'); // static elsewhere: no fetch
       this.#account = webAccount();
-      if (hasPriorAuth()) this.#paintCache();
+      if (hasPriorAuth()) await this.#paintCache();
     } else {
       // The apps the same: signed in (tokens on this device, a local check,
       // no network) means a Drive user whose notes are cached here. Before,
@@ -251,7 +254,7 @@ class AppStore {
       // A reload is what the user would (and did) do by hand, and it fixes
       // both causes. Do it for them, once, before giving up and showing why.
       if (this.#rebootOnce()) return;
-      this.#paintCache();
+      await this.#paintCache();
       this.#fail(e, this.notes.length > 0);
       this.loaded = true;
       this.#markReady();
@@ -275,7 +278,7 @@ class AppStore {
     // Cloud mode: paint cached notes + settings instantly; the Drive refresh
     // replaces them when it lands. Kills the startup loading screen and the
     // late theme/palette flip.
-    if (cloud) this.#paintCache();
+    if (cloud) await this.#paintCache();
     // What this device read from Drive at earlier launches, file by file:
     // with it the load below fetches what has changed, not every note again.
     let mark = performance.now();
@@ -313,6 +316,7 @@ class AppStore {
         setTimeout(() => rej(new Error('Loading timed out — check your connection and retry.')), 45_000)
       );
       const [notes] = await Promise.race([load, watchdog]);
+      this.#landed = true;
       this.notes = this.#merge(notes);
       if (!this.activeId && this.notes.length) this.activeId = this.#defaultNote();
       if (!this.#outbox.busy) this.syncStatus = cloud ? 'synced' : 'local';
@@ -384,8 +388,8 @@ class AppStore {
    * before any sign-in or Drive fetch. Cloud users only — a local-mode user
    * must never be shown notes from an account they didn't open.
    */
-  showCachedNotes() {
-    this.#paintCache();
+  showCachedNotes(): Promise<void> {
+    return this.#paintCache();
   }
 
   /** A sticky window's queue is mirrored apart from the main window's (Outbox.isolate). */
@@ -405,16 +409,16 @@ class AppStore {
    */
   async paintCachedNow(): Promise<boolean> {
     if (!isTauri() || this.notes.length) return this.notes.length > 0;
-    // Android: the account is a synchronous bridge call, so the cache is
-    // painted before anything async (the first frame used to be an empty
-    // "Loading notes…" list for the round-trip's length).
+    // Android: the account is a synchronous bridge call, so the cached
+    // settings (the theme, the order) are in before anything async, and the
+    // list right after: one read of this device's database.
     const b = (window as unknown as { NotezzzAndroid?: { googleAccount?(): string } }).NotezzzAndroid;
     if (typeof b?.googleAccount === 'function') {
       try {
         const a = JSON.parse(b.googleAccount()) as { signedIn?: boolean; email?: string };
         if (a.signedIn) {
           this.#account = a.email || UNKNOWN_ACCOUNT;
-          this.#paintCache();
+          await this.#paintCache();
         }
         return this.notes.length > 0;
       } catch {
@@ -424,47 +428,100 @@ class AppStore {
     try {
       const { desktopAccount } = await import('./drive/desktopAuth');
       this.#account = await desktopAccount();
-      if (this.#account) this.#paintCache();
+      if (this.#account) await this.#paintCache();
     } catch {
       /* no account: the load decides */
     }
     return this.notes.length > 0;
   }
 
-  /** Show the last known notes and settings from this device's cache. */
-  #paintCache() {
+  /**
+   * Show the last known settings and notes from this device's cache: the
+   * settings at once (they are small, and the theme and the order are in
+   * them), the list after one read of the device's database.
+   */
+  async #paintCache() {
     if (this.notes.length) return;
+    const account = this.#account;
     try {
       // Another account's notes and settings (its "welcome notes done", its
       // order) must never be shown — or kept — for this one: a new account
       // signed in on a used device got no welcome notes. A cache with no
       // owner (written before owners were recorded) is skipped the same way.
       const owner = localStorage.getItem(CACHE_ACCOUNT_KEY);
-      if (!this.#account || owner !== this.#account) {
-        if (owner && this.#account && owner !== this.#account) {
+      if (!account || owner !== account) {
+        if (owner && account && owner !== account) {
           localStorage.removeItem(CACHE_KEY);
           localStorage.removeItem(SETTINGS_CACHE_KEY);
           localStorage.removeItem(CACHE_ACCOUNT_KEY);
         }
-        return;
-      }
-      // Settings first: the order lives there.
-      const cachedSettings = localStorage.getItem(SETTINGS_CACHE_KEY);
-      if (cachedSettings) {
-        this.settings = { ...this.settings, ...JSON.parse(cachedSettings) };
-        this.#settingsOf = owner;
-      }
-      const cached = JSON.parse(localStorage.getItem(CACHE_KEY) ?? '[]') as Note[];
-      if (cached.length) {
-        // In the order the list settles on after the load, so the load only
-        // adds and updates; it never reshuffles what is already showing.
-        this.notes = dedupeById(cached).sort(orderedBy(this.settings.noteOrder ?? []));
-        if (!this.activeId) this.activeId = this.#defaultNote();
-        this.loaded = true;
+      } else {
+        // Settings first: the order lives there.
+        const cachedSettings = localStorage.getItem(SETTINGS_CACHE_KEY);
+        if (cachedSettings) {
+          this.settings = { ...this.settings, ...JSON.parse(cachedSettings) };
+          this.#settingsOf = owner;
+        }
       }
     } catch {
       /* corrupt cache — the network load will rebuild it */
     }
+    if (!account) return;
+    const cached = await this.#keptList(account);
+    // Whatever arrived while that was read (Drive's answer, another
+    // account) is newer than the copy.
+    if (this.notes.length || this.#landed || this.#account !== account || !cached.length) return;
+    // In the order the list settles on after the load, so the load only
+    // adds and updates; it never reshuffles what is already showing.
+    this.notes = dedupeById(cached).sort(orderedBy(this.settings.noteOrder ?? []));
+    if (!this.activeId) this.activeId = this.#defaultNote();
+    this.loaded = true;
+  }
+
+  /** Drive has answered in this launch: its list is the one on screen. */
+  #landed = false;
+
+  // ---- the list as kept on this device (listCache.ts) ------------------------
+  #list: { account: string; cache: Promise<ListCache | null>; read: Promise<Note[]> | null } | null = null;
+  /** Each note as this window last read or wrote it there. */
+  #listSigs = new Map<string, string>();
+  #listWriting: Promise<void> = Promise.resolve();
+
+  #listOf(account: string) {
+    if (this.#list?.account !== account) {
+      this.#listSigs = new Map();
+      this.#list = { account, cache: ListCache.open(account), read: null };
+    }
+    return this.#list;
+  }
+
+  /** The account's list as last kept here, read once a launch. */
+  #keptList(account: string): Promise<Note[]> {
+    const list = this.#listOf(account);
+    return (list.read ??= (async () => {
+      const began = performance.now();
+      let notes: Note[] = [];
+      try {
+        const cache = await list.cache;
+        if (cache) notes = await cache.read();
+        if (this.#list === list) for (const n of notes) this.#listSigs.set(n.id, listSig(n));
+      } catch (e) {
+        console.warn('[NotezZz] kept list not read', e);
+      }
+      if (!notes.length) {
+        // From before the move: carried over by the first write, which
+        // then removes it (#cacheNotes).
+        try {
+          if (localStorage.getItem(CACHE_ACCOUNT_KEY) === account) {
+            notes = JSON.parse(localStorage.getItem(CACHE_KEY) ?? '[]') as Note[];
+          }
+        } catch {
+          notes = [];
+        }
+      }
+      if (notes.length) logDiag(`LIST ${notes.length} kept notes read in ${Math.round(performance.now() - began)} ms`);
+      return notes;
+    })());
   }
 
   /**
@@ -491,18 +548,49 @@ class AppStore {
     }
   }
 
-  /** Keep the instant-start cache in step with reality (cloud mode only). */
-  #cacheNotes() {
-    if (this.#backend?.kind !== 'drive') return;
+  /**
+   * Keep the instant-start cache in step with reality (cloud mode only):
+   * the settings, and the notes that have changed since this window last
+   * wrote or read them (the others are not touched, nor looked at beyond
+   * their stamps). Resolves once it is on the device: a window opened after
+   * that (a sticky) finds it there.
+   */
+  #cacheNotes(): Promise<void> {
+    // Unknown owner, no cache: it could end up shown to someone else.
+    const account = this.#account;
+    if (this.#backend?.kind !== 'drive' || !account) return Promise.resolve();
     try {
-      // Unknown owner, no cache: it could end up shown to someone else.
-      if (!this.#account) return;
-      localStorage.setItem(CACHE_ACCOUNT_KEY, this.#account);
-      localStorage.setItem(CACHE_KEY, JSON.stringify($state.snapshot(this.notes)));
+      localStorage.setItem(CACHE_ACCOUNT_KEY, account);
       localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify($state.snapshot(this.settings)));
     } catch {
       /* quota — cache is best-effort */
     }
+    const list = this.#listOf(account);
+    const put: Note[] = [];
+    const now = new Map<string, string>();
+    for (const n of this.notes) {
+      const sig = listSig(n);
+      now.set(n.id, sig);
+      if (this.#listSigs.get(n.id) !== sig) put.push($state.snapshot(n) as Note);
+    }
+    const drop = [...this.#listSigs.keys()].filter((id) => !now.has(id));
+    if (!put.length && !drop.length) return this.#listWriting;
+    this.#listSigs = now;
+    this.#listWriting = this.#listWriting.then(async () => {
+      const cache = await list.cache;
+      if (cache && (await cache.write(put, drop))) {
+        try {
+          localStorage.removeItem(CACHE_KEY); // the copy from before the move
+        } catch {
+          /* nothing to remove */
+        }
+      } else if (this.#list === list) {
+        // Not written: these count as changed again at the next call.
+        for (const n of put) if (this.#listSigs.get(n.id) === now.get(n.id)) this.#listSigs.delete(n.id);
+        for (const id of drop) if (!this.#listSigs.has(id)) this.#listSigs.set(id, '');
+      }
+    });
+    return this.#listWriting;
   }
 
   /** The signed-in account (its email), owner of what gets cached. */
@@ -843,11 +931,12 @@ class AppStore {
     });
     this.notes = [note, ...this.notes];
     const saved = this.#save(note);
-    // Cloud: the write's first step puts the note in this device's cache,
-    // synchronously, and a sticky paints from that cache as it boots — so the
-    // window can open now instead of after the upload round-trip (the "delay
-    // when adding" from a sticky). Local files have no cache: wait there.
+    // Cloud: a sticky paints from this device's cache as it boots — so the
+    // window can open as soon as the note is in there (a moment), instead
+    // of after the upload round-trip (the "delay when adding" from a
+    // sticky). Local files have no cache: wait there.
     if (!this.isCloud) await saved;
+    else await this.#cacheNotes();
     await openSticky(note, near);
     return note;
   }
@@ -891,8 +980,9 @@ class AppStore {
       await openSticky(note);
       return;
     }
-    this.#cacheNotes();
+    const cached = this.#cacheNotes();
     const saving = this.#save(copy);
+    await cached;
     await openSticky(note);
     await saving;
   }
@@ -1510,6 +1600,16 @@ class AppStore {
 }
 
 export const store = new AppStore();
+
+/**
+ * What tells one copy of a note from another, for the kept list: every
+ * field but the text itself, which only its length stands for (it can be
+ * megabytes, and no change to it leaves the stamps beside it alone).
+ */
+function listSig(n: Note): string {
+  const { contentHtml, ...rest } = n;
+  return `${contentHtml?.length ?? 0}:${JSON.stringify(rest)}`;
+}
 
 /** The theme app.html's early script set from the cache ('' when none). */
 function earlyTheme(): 'light' | 'dark' {
