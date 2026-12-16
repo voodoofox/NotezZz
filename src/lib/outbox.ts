@@ -79,6 +79,9 @@ export class Outbox {
    */
   #left: OutboxOp[] | null = null;
   #restored = false;
+  /** The ops as the mirror last took them (null: not written by this
+   *  page yet, or not known). See #persist. */
+  #mirrored: OutboxOp[] | null = null;
   #perform: (op: OutboxOp) => Promise<void>;
   #onSettle: (ok: boolean, error?: unknown) => void;
 
@@ -187,6 +190,7 @@ export class Outbox {
   isolate(label: string): void {
     this.#key = `${KEY}:${label}`;
     this.#left = null;
+    this.#mirrored = null;
   }
 
   #leftBehind(): OutboxOp[] {
@@ -290,11 +294,18 @@ export class Outbox {
     for (const f of this.#failed.values()) byId.set(opId(f.op), f.op);
     for (const op of this.#queued.values()) byId.set(opId(op), op);
     const ops = [...byId.values()];
+    // The same ops as were last written (one moving from waiting to being
+    // sent changes nothing in the mirror): not written again. Each write
+    // is the whole queue as one string, megabytes for a note with pictures.
+    const was = this.#mirrored;
+    if (was && ops.length === was.length && ops.every((op, i) => op === was[i])) return;
     try {
       if (ops.length) localStorage.setItem(this.#key, JSON.stringify(ops));
       else localStorage.removeItem(this.#key);
+      this.#mirrored = ops;
     } catch {
       /* quota or private mode: the queue still works for this page's lifetime */
+      this.#mirrored = null;
     }
   }
 }

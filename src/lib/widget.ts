@@ -56,13 +56,28 @@ export function widgetText(html: string): string {
  *  the keys go quiet, not on each one. */
 const DEBOUNCE_MS = 1000;
 
+/** Each note's widget text, worked out once for each version of it: the
+ *  file is rewritten after every change to any note, and reading all of
+ *  them again each time (megabytes, with pictures) held the phone up for a
+ *  moment after every pause in typing. */
+const texts = new Map<string, { html: string; text: string }>();
+
+function textOf(n: Note): string {
+  const kept = texts.get(n.id);
+  if (kept && kept.html === n.contentHtml) return kept.text;
+  const text = widgetText(n.contentHtml).slice(0, TEXT_CHARS);
+  if (texts.size > 5000) texts.clear();
+  texts.set(n.id, { html: n.contentHtml, text });
+  return text;
+}
+
 export function widgetNotes(notes: Note[]): WidgetNote[] {
   return notes.filter((n) => !n.archived).map((n) => {
     const pal = getPalette(n.paletteId);
     return {
       id: n.id,
       title: n.title,
-      text: widgetText(n.contentHtml).slice(0, TEXT_CHARS),
+      text: textOf(n),
       bg: pal.bg,
       fg: pal.fg,
       pinned: !!n.pinned,

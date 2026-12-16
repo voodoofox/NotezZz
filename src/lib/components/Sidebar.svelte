@@ -399,10 +399,17 @@
     };
   });
 
+  // How many rows: numbers, so what waits on them (the measuring below)
+  // runs when one changes. `visibleNotes` is a new list at every key typed
+  // in the open note, and the row was measured again each time: a layout of
+  // the whole page forced in the middle of every keystroke.
+  let noteRows = $derived(visibleNotes.length);
+  let folderRows = $derived(shownFolders.length);
+
   // Row height, re-read when rows appear (the observer only sees the list box).
   $effect(() => {
-    void visibleNotes.length;
-    void shownFolders.length;
+    void noteRows;
+    void folderRows;
     void columns;
     const row = listEl?.querySelector<HTMLElement>('[data-testid="note-item"]');
     // Without what an only row has under the note (see --tuck).
@@ -416,7 +423,7 @@
     if (set !== 'auto') return set;
     const fit = Math.max(1, Math.floor(Math.max(listH, listMaxH) / (rowH || 40)));
     const byWidth = Math.max(1, Math.floor(listW / MIN_COL_PX));
-    return Math.min(3, byWidth, Math.max(1, Math.ceil((visibleNotes.length + shownFolders.length) / fit)));
+    return Math.min(3, byWidth, Math.max(1, Math.ceil((noteRows + folderRows) / fit)));
   });
 
   $effect(() => {
@@ -552,6 +559,7 @@
            pixels are what make it show, and lifting only its background
            (rowTone, for a dark one on the dark list) changed how it looked. -->
       {@const tone = pal.pattern ? pal.header : rowTone(pal.bg)}
+      {@const label = noteLabel(note)}
       <div
         class="item"
         data-testid="note-item"
@@ -575,13 +583,13 @@
           role="button"
           tabindex="0"
           title="Drag to reorder (keyboard: Alt+Arrow Up/Down)"
-          aria-label="Reorder {noteLabel(note)}: drag, or Alt+Arrow Up/Down"
+          aria-label="Reorder {label}: drag, or Alt+Arrow Up/Down"
           style="background-color: {tone}; --pat-base: {pal.header}; --pat-ink: {pal.inkStrong ?? pal.fg}"
           onpointerdown={(e) => startDrag(e, note.id)}
           onkeydown={(e) => keyMove(e, note.id)}
         ></span>
         <button class="pick" data-testid="note-pick" onclick={() => (store.activeId = note.id)}>
-          <span class="title" data-testid="note-title">{noteLabel(note)}</span>
+          <span class="title" data-testid="note-title">{label}</span>
           {#if where}<span class="where" data-testid="note-folder"><Icon name="folder" size={13} />{where.name}</span>{/if}
 
         </button>

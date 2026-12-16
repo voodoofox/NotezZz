@@ -18,9 +18,11 @@
   // this layout, so every window's registry follows its store.
   $effect(() => setCustomPatterns(store.settings.customPatterns));
   $effect(() => setPaletteEdits(store.settings.paletteEdits));
-  // Vite resolves these to hashed, base-path-aware URLs.
-  import fontRegular from '$lib/assets/SofiaSansCondensed.ttf';
-  import fontItalic from '$lib/assets/SofiaSansCondensed-Italic.ttf';
+  // Vite resolves these to hashed, base-path-aware URLs. WOFF2: the same
+  // two variable fonts as the .ttf files they were made from, a third of
+  // the size (659 KB down to 226 KB on a first visit to the web app).
+  import fontRegular from '$lib/assets/SofiaSansCondensed.woff2';
+  import fontItalic from '$lib/assets/SofiaSansCondensed-Italic.woff2';
 
   let { children } = $props();
 
@@ -29,12 +31,12 @@
   const fontFaces = `
     @font-face {
       font-family: 'Sofia Sans Condensed';
-      src: url('${fontRegular}') format('truetype');
+      src: url('${fontRegular}') format('woff2');
       font-weight: 1 1000; font-style: normal; font-display: swap;
     }
     @font-face {
       font-family: 'Sofia Sans Condensed';
-      src: url('${fontItalic}') format('truetype');
+      src: url('${fontItalic}') format('woff2');
       font-weight: 1 1000; font-style: italic; font-display: swap;
     }
   `;

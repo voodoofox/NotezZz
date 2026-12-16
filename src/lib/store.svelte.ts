@@ -20,6 +20,7 @@ import { isTauri, isDesktop } from './storage/backend';
 import { noteLabel } from './text';
 import { logDiag } from './diag';
 import { ListCache } from './listCache';
+import { plain } from './plain';
 import { LocalBackend } from './storage/localBackend';
 import { openSticky, closeSticky, hideSticky, broadcastChange, onRemoteChange } from './desktop';
 
@@ -348,7 +349,7 @@ class AppStore {
   #takeSettings(settings: Settings | null) {
     const known = !!this.#account && this.#settingsOf === this.#account;
     if (settings) {
-      const mine = $state.snapshot(this.settings);
+      const mine = plain(this.settings);
       const changed = this.#settingsOwed || this.#settingsChanged;
       this.settings = changed ? mergeSettings(mine, settings) : known ? mergeSettings(settings, mine) : settings;
       if ((changed || known) && settingsNewerIn(mine, settings)) void this.saveSettings({});
@@ -561,7 +562,7 @@ class AppStore {
     if (this.#backend?.kind !== 'drive' || !account) return Promise.resolve();
     try {
       localStorage.setItem(CACHE_ACCOUNT_KEY, account);
-      localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify($state.snapshot(this.settings)));
+      localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(plain(this.settings)));
     } catch {
       /* quota — cache is best-effort */
     }
@@ -571,7 +572,7 @@ class AppStore {
     for (const n of this.notes) {
       const sig = listSig(n);
       now.set(n.id, sig);
-      if (this.#listSigs.get(n.id) !== sig) put.push($state.snapshot(n) as Note);
+      if (this.#listSigs.get(n.id) !== sig) put.push(plain(n) as Note);
     }
     const drop = [...this.#listSigs.keys()].filter((id) => !now.has(id));
     if (!put.length && !drop.length) return this.#listWriting;
@@ -787,7 +788,7 @@ class AppStore {
     // What this device knows now, which may be more than when the write was
     // queued (a merge since, another window's change).
     const local = this.notes.find((n) => n.id === op.note.id);
-    const mine = local ? mergeNotes($state.snapshot(local), op.note) : op.note;
+    const mine = local ? mergeNotes(plain(local), op.note) : op.note;
     // Read before writing: what is stored may hold changes made elsewhere
     // (the phone, another window). Merged field by field, this write adds
     // its own changes without undoing theirs.
@@ -815,7 +816,7 @@ class AppStore {
     if (op.shareId && fresh.appliedShares?.includes(op.shareId)) {
       this.#adopt(fresh);
     } else {
-      const next = withShare($state.snapshot(fresh), op.html, op.shareId, op.pin, rollTilt);
+      const next = withShare(plain(fresh), op.html, op.shareId, op.pin, rollTilt);
       await this.#backend.saveNote(next);
       // Show the result and tell the other windows; a pin arriving this way
       // needs its sticky opened, same as one that arrived from another device.
@@ -842,7 +843,7 @@ class AppStore {
   #adopt(stored: Note) {
     const idx = this.notes.findIndex((n) => n.id === stored.id);
     if (idx === -1) return;
-    const prev = $state.snapshot(this.notes[idx]);
+    const prev = plain(this.notes[idx]);
     const next = mergeNotes(prev, stored);
     if (noteRev(next) === noteRev(prev) && next.contentHtml === prev.contentHtml) return;
     this.notes[idx] = next;
@@ -951,7 +952,7 @@ class AppStore {
     // Unpinned is untucked: pinning it again brings the sticky up in full.
     if ('pinned' in patch && !patch.pinned && this.notes[idx].tucked) patch = { ...patch, tucked: false };
     // Each changed field remembers when, so copies merge field by field.
-    const updated = patchNote($state.snapshot(this.notes[idx]), patch);
+    const updated = patchNote(plain(this.notes[idx]), patch);
     this.notes[idx] = updated;
     // Pin/unpin spawns or closes the desktop sticky window (no-op on web and
     // Android: the window calls in desktop.ts return early off the desktop).
@@ -974,7 +975,7 @@ class AppStore {
    */
   async #pin(note: Note) {
     this.#cancelDebounce(note.id);
-    const copy = $state.snapshot(note);
+    const copy = plain(note);
     if (this.#backend?.kind !== 'drive') {
       await this.#save(copy);
       await openSticky(note);
@@ -998,7 +999,7 @@ class AppStore {
     // Off the screen immediately; the window is destroyed only once the
     // write has landed (closing it mid-request would abort the request).
     void hideSticky(note.id);
-    await this.#save($state.snapshot(note));
+    await this.#save(plain(note));
     // Pinned again while the write was out: the pin showed this same hidden
     // window again, and it stays. (The wait above runs until the note's
     // queue is empty, so it also covered the pin's own write; closing here
@@ -1081,7 +1082,7 @@ class AppStore {
       // its text, and the other window's tuck or colour still lands. (It used
       // to be skipped whole while this window had anything unsaved, and that
       // save then put the old tuck back.)
-      const cur = $state.snapshot(this.notes[idx]);
+      const cur = plain(this.notes[idx]);
       const next = mergeNotes(cur, n);
       if (noteRev(next) !== noteRev(cur) || next.contentHtml !== cur.contentHtml) this.notes[idx] = next;
     });
@@ -1179,7 +1180,7 @@ class AppStore {
 
   /** The stored list with one folder changed (or added), stamped now. */
   #foldersWith(folder: Folder): Folder[] {
-    const all = $state.snapshot(this.settings.folders ?? []);
+    const all = plain(this.settings.folders ?? []);
     const was = all.find((f) => f.id === folder.id);
     const next = { ...folder, at: Math.max(Date.now(), (was?.at ?? 0) + 1) };
     // Through the merge for its order: the same folders are the same list.
@@ -1215,7 +1216,7 @@ class AppStore {
       const clean = name.trim().slice(0, 60);
       if (!clean || ids.has(clean.toLowerCase())) continue;
       const folder = { id: cryptoId(), name: clean, at: Date.now() };
-      all = mergeFolders(all ?? $state.snapshot(this.settings.folders ?? []), [folder]);
+      all = mergeFolders(all ?? plain(this.settings.folders ?? []), [folder]);
       ids.set(clean.toLowerCase(), folder.id);
     }
     if (all) void this.saveSettings({ folders: all });
@@ -1306,9 +1307,9 @@ class AppStore {
   async saveSettings(patch: Partial<Settings>) {
     this.#settingsChanged = true;
     // Each changed setting remembers when, so copies merge setting by setting.
-    this.settings = patchSettings($state.snapshot(this.settings), patch);
+    this.settings = patchSettings(plain(this.settings), patch);
     this.#cacheNotes();
-    void broadcastChange({ settings: $state.snapshot(this.settings) });
+    void broadcastChange({ settings: plain(this.settings) });
     try {
       // Read, merge, write, one at a time: a copy of the settings from before
       // another device's change must not put the old value back.
@@ -1333,7 +1334,7 @@ class AppStore {
   #flushOne(id: string) {
     this.#cancelDebounce(id);
     const n = this.notes.find((x) => x.id === id);
-    if (n) void this.#save($state.snapshot(n));
+    if (n) void this.#save(plain(n));
   }
 
   #persistNote(note: Note, immediate = false) {
@@ -1425,7 +1426,7 @@ class AppStore {
     const backend = this.#backend;
     if (!backend) return;
     const stored = await this.#storedSettings();
-    const mine = $state.snapshot(this.settings);
+    const mine = plain(this.settings);
     const merged = stored ? mergeSettings(mine, stored) : mine;
     // Taken in before the write, not after: the stored copy is read once
     // (see storedSettings), and a write that failed left it read and kept
@@ -1447,7 +1448,7 @@ class AppStore {
   /** Settings from elsewhere (another device, another window): setting by
    *  setting into ours, the list re-sorted if its order changed. */
   #adoptSettings(stored: Settings, tell = true) {
-    const cur = $state.snapshot(this.settings);
+    const cur = plain(this.settings);
     const next = mergeSettings(cur, stored);
     if (sameSettings(next, cur)) return;
     this.settings = next;
@@ -1467,7 +1468,7 @@ class AppStore {
     try {
       const stored = await this.#storedSettings();
       if (!stored) return;
-      const mine = $state.snapshot(this.settings);
+      const mine = plain(this.settings);
       this.#adoptSettings(stored);
       // Writes that crossed can leave the stored copy without a change made
       // here: write it back once.
@@ -1524,11 +1525,11 @@ class AppStore {
       const unlanded = this.#pending(local.id);
       const recent = Date.now() - local.updatedAt < FRESH_MS;
       if (!remote) {
-        if (unlanded || recent) merged.set(local.id, $state.snapshot(local));
+        if (unlanded || recent) merged.set(local.id, plain(local));
       } else {
         // Field by field: what this device changed and what changed
         // elsewhere both stay, whichever is newer per field.
-        const mine = $state.snapshot(local);
+        const mine = plain(local);
         merged.set(local.id, mergeNotes(mine, remote));
         // Writes that crossed (both read before either wrote) can leave the
         // stored copy without a change this device made. Nothing is waiting
@@ -1571,7 +1572,7 @@ class AppStore {
       // window notices a remote edit first updates the rest, so an open
       // sticky no longer depends on its own poll coming round.
       for (const n of this.notes) {
-        if (prevStamp.get(n.id) !== noteRev(n)) void broadcastChange({ note: $state.snapshot(n) });
+        if (prevStamp.get(n.id) !== noteRev(n)) void broadcastChange({ note: plain(n) });
       }
       // Desktop: honor pin changes that arrived from other devices — a note
       // pinned on the phone becomes a sticky here on the next refresh. (The

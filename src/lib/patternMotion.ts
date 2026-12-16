@@ -19,22 +19,40 @@ const SELECTOR = Object.keys(DRIFT)
   .map((c) => `.${c}`)
   .join(',');
 
-function tick() {
+/** With no pattern on screen: how soon to look for one again. */
+const IDLE_MS = 1000;
+
+/** Move each pattern that is due; returns how long until the next one is. */
+function tick(): number {
   const t = performance.now() / 1000;
+  let next = IDLE_MS;
   for (const el of document.querySelectorAll<HTMLElement>(SELECTOR)) {
     let d: (typeof DRIFT)[string] | undefined;
     for (const c of el.classList) if ((d = DRIFT[c])) break;
     if (!d) continue;
-    const step = String(Math.floor(t * d.pxPerSec) % d.tile);
+    const at = t * d.pxPerSec;
+    const step = String(Math.floor(at) % d.tile);
     // Only a real change touches the element: that is the whole saving.
     if (el.style.getPropertyValue('--pat-step') !== step) el.style.setProperty('--pat-step', step);
+    next = Math.min(next, ((Math.floor(at) + 1 - at) / d.pxPerSec) * 1000);
   }
+  return next;
 }
 
-/** Start the drift; returns the stop. A hidden window's timers slow down
- *  on their own, and so does the drift with them. */
+/**
+ * Start the drift; returns the stop. It wakes when the next pixel is due
+ * (3 to 6 times a second per pattern on screen), and once a second while
+ * there is no pattern to move. It used to look through the page twenty
+ * times a second in every window, patterns or none, for as long as the app
+ * ran. A hidden window's timers slow down on their own, and so does the
+ * drift with them.
+ */
 export function startPatternMotion(): () => void {
-  tick();
-  const timer = setInterval(tick, 50);
-  return () => clearInterval(timer);
+  let timer: ReturnType<typeof setTimeout>;
+  const run = () => {
+    // A few ms past the due time, so the step has changed when it looks.
+    timer = setTimeout(run, Math.max(16, tick() + 4));
+  };
+  run();
+  return () => clearTimeout(timer);
 }

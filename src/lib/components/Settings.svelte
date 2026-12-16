@@ -13,6 +13,7 @@
   import { PALETTES } from '$lib/palettes';
   import { hotkey, NEW_NOTE_SHORTCUT_LABEL } from '$lib/hotkey.svelte';
   import { buildExport, downloadBlob, exportFileName } from '$lib/export';
+  import { plain } from '$lib/plain';
   import { importJob as job } from '$lib/import/job.svelte';
   import {
     BUILTIN_THEMES,
@@ -218,7 +219,7 @@
 
   /** Everything, as files the user can open anywhere (see export.ts). */
   function exportAll() {
-    const blob = buildExport($state.snapshot(store.notes), $state.snapshot(store.settings));
+    const blob = buildExport(plain(store.notes), plain(store.settings));
     downloadBlob(blob, exportFileName());
   }
 
