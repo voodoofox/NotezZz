@@ -5,15 +5,30 @@
 //! a second store). Once a day the whole notes dir — whichever one `notes_dir`
 //! resolves to — is copied into `<app local data dir>\backups\YYYY-MM-DD\`,
 //! and the 7 newest days are kept. Nothing here talks to Drive.
+//!
+//! Signed in to Drive, the app talks to Drive itself and that folder is no
+//! longer where the notes live (unless it happens to be a Drive for Desktop
+//! mirror of the same folder): the copy was of nothing, or of what was there
+//! before the sign-in. So the app hands over the notes it holds, once a day
+//! (`backup_notes`), and they go into the day's folder over whatever the
+//! folder copy put there.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::AppHandle;
 
 const KEEP_DAYS: usize = 7;
+
+/// In a day's folder once the app's own notes are in it: that day is done.
+const FROM_APP: &str = "from-the-app.txt";
+
+/// One backup at a time: the daily folder copy and the app's hand-over work
+/// in the same day's folder.
+static BUSY: Mutex<()> = Mutex::new(());
 
 /// `<app local data dir>\backups`. Created on demand so the frontend can show
 /// (and open) the folder before the first backup has run.
@@ -72,6 +87,7 @@ fn is_date_dir(name: &str) -> bool {
 /// The copy lands in `<day>.partial` and is renamed into place at the end, so
 /// a crash mid-copy never leaves a folder that looks like a complete backup.
 pub(crate) fn snapshot(notes: &Path, backups: &Path, day: &str) -> Result<(), String> {
+    let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     let target = backups.join(day);
     if target.is_dir() {
         return prune(backups);
@@ -119,6 +135,79 @@ fn prune(backups: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A backup file's name as the app gives it: `<note id>.json` or
+/// `settings.json`, and nothing that could leave the folder.
+fn safe_name(name: &str) -> Option<String> {
+    let stem = name.strip_suffix(".json")?;
+    let ok = !stem.is_empty() && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    ok.then(|| format!("{stem}.json"))
+}
+
+/// The day's backup from the notes the app itself holds (`files`: name and
+/// JSON text), once a day: `false` when the app's notes are in today's
+/// folder already. What the folder copy put there today stays, under the
+/// app's own files of the same name; the first hand-over of a day is the one
+/// kept, so a sync gone wrong at noon cannot reach the morning's copy.
+pub(crate) fn snapshot_given(files: &[(String, String)], backups: &Path, day: &str) -> Result<bool, String> {
+    let _one = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    let target = backups.join(day);
+    if target.join(FROM_APP).is_file() {
+        return Ok(false);
+    }
+    let partial = backups.join(format!("{day}.app.partial"));
+    if partial.exists() {
+        fs::remove_dir_all(&partial).map_err(|e| format!("cannot clear {}: {e}", partial.display()))?;
+    }
+    fs::create_dir_all(&partial).map_err(|e| format!("cannot create {}: {e}", partial.display()))?;
+    if target.is_dir() {
+        let entries = fs::read_dir(&target).map_err(|e| format!("cannot read {}: {e}", target.display()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name() else { continue };
+            if path.is_file() {
+                fs::copy(&path, partial.join(name)).map_err(|e| format!("cannot copy {}: {e}", path.display()))?;
+            }
+        }
+    }
+    let mut written = 0;
+    for (name, json) in files {
+        let Some(name) = safe_name(name) else { continue };
+        fs::write(partial.join(&name), json).map_err(|e| format!("cannot write {name}: {e}"))?;
+        written += 1;
+    }
+    fs::write(
+        partial.join(FROM_APP),
+        format!("{written} files as NotezZz held them on {day} (its copy of your Google Drive notes).\n"),
+    )
+    .map_err(|e| format!("cannot write {FROM_APP}: {e}"))?;
+    if target.is_dir() {
+        fs::remove_dir_all(&target).map_err(|e| format!("cannot replace {}: {e}", target.display()))?;
+    }
+    fs::rename(&partial, &target).map_err(|e| format!("cannot finalise {}: {e}", target.display()))?;
+    prune(backups)?;
+    Ok(true)
+}
+
+/// Frontend, signed in to Drive: here are the notes (and settings) as the
+/// app holds them; keep today's copy if there is none yet.
+#[tauri::command(async)]
+pub fn backup_notes(app: AppHandle, files: Vec<(String, String)>) -> Result<bool, String> {
+    if files.is_empty() {
+        return Ok(false);
+    }
+    snapshot_given(&files, &backups_root(&app)?, &today())
+}
+
+/// Frontend: show the backups folder in the file manager (Settings).
+#[tauri::command]
+pub fn open_backups(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = backups_root(&app)?;
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(|e| e.to_string())
 }
 
 fn run_once(app: &AppHandle) {
@@ -194,6 +283,68 @@ mod tests {
         fs::write(notes.join("c.json"), "{\"id\":\"c\"}").unwrap();
         snapshot(&notes, &backups, "2026-09-15").unwrap();
         assert!(!day.join("c.json").exists());
+    }
+
+    #[test]
+    fn the_apps_own_notes_go_in_once_a_day_over_the_folder_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = tmp.path().join("notes");
+        let backups = tmp.path().join("backups");
+        fs::create_dir_all(&notes).unwrap();
+        fs::create_dir_all(&backups).unwrap();
+        // The local folder: a note from before the sign-in, and a parked loser.
+        fs::write(notes.join("a.json"), "{\"id\":\"a\",\"v\":\"old\"}").unwrap();
+        fs::write(notes.join("a.json.bak"), "older").unwrap();
+        snapshot(&notes, &backups, "2026-12-16").unwrap();
+
+        let given = vec![
+            ("a.json".to_string(), "{\"id\":\"a\",\"v\":\"new\"}".to_string()),
+            ("b.json".to_string(), "{\"id\":\"b\"}".to_string()),
+            ("settings.json".to_string(), "{}".to_string()),
+            ("..\\evil.json".to_string(), "x".to_string()),
+            ("../evil.json".to_string(), "x".to_string()),
+            ("notes.txt".to_string(), "x".to_string()),
+        ];
+        assert!(snapshot_given(&given, &backups, "2026-12-16").unwrap());
+        let day = backups.join("2026-12-16");
+        assert_eq!(fs::read_to_string(day.join("a.json")).unwrap(), "{\"id\":\"a\",\"v\":\"new\"}");
+        assert_eq!(fs::read_to_string(day.join("b.json")).unwrap(), "{\"id\":\"b\"}");
+        assert!(day.join("settings.json").is_file());
+        assert!(day.join("a.json.bak").is_file(), "what the folder copy had stays");
+        assert!(fs::read_to_string(day.join(FROM_APP)).unwrap().starts_with("3 files"));
+        assert!(!tmp.path().join("evil.json").exists() && !backups.join("evil.json").exists());
+        assert!(!day.join("notes.txt").exists());
+        assert!(!backups.join("2026-12-16.app.partial").exists());
+
+        // Later the same day (a sync gone wrong, say): the morning's copy stays.
+        let later = vec![("a.json".to_string(), "{\"id\":\"a\",\"v\":\"wrecked\"}".to_string())];
+        assert!(!snapshot_given(&later, &backups, "2026-12-16").unwrap());
+        assert_eq!(fs::read_to_string(day.join("a.json")).unwrap(), "{\"id\":\"a\",\"v\":\"new\"}");
+        assert!(day.join("b.json").is_file());
+
+        // A day with no folder copy before it: the app's notes alone.
+        assert!(snapshot_given(&given, &backups, "2026-12-17").unwrap());
+        assert!(backups.join("2026-12-17").join("b.json").is_file());
+        assert!(!backups.join("2026-12-17").join("a.json.bak").exists());
+    }
+
+    #[test]
+    fn the_apps_backups_are_pruned_like_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backups = tmp.path().join("backups");
+        fs::create_dir_all(&backups).unwrap();
+        let given = vec![("a.json".to_string(), "{}".to_string())];
+        for d in 1..=9 {
+            assert!(snapshot_given(&given, &backups, &format!("2026-12-{d:02}")).unwrap());
+        }
+        let mut names: Vec<String> = fs::read_dir(&backups)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), KEEP_DAYS);
+        assert_eq!(names[0], "2026-12-03");
     }
 
     #[test]

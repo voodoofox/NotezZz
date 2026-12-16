@@ -739,6 +739,8 @@ pub fn run() {
             updates::check_update,
             updates::install_update,
             backup::backups_dir,
+            backup::backup_notes,
+            backup::open_backups,
             slide_window,
             take_pending_share,
             take_pending_action,

@@ -3,6 +3,7 @@
   import { store } from '$lib/store.svelte';
   import { isTauri, isDesktop, isMobile } from '$lib/storage/backend';
   import { restoreStickies } from '$lib/desktop';
+  import { backupToday } from '$lib/backup';
   import { scheduleWidgetSnapshot, takeWidgetAction, type WidgetAction } from '$lib/widget';
   import { pushState } from '$app/navigation';
   // Static, like desktop.ts's: a dynamic import of a module that is also
@@ -140,6 +141,10 @@
       await listen('reminder-due', () => store.fireDueReminders());
       store.fireDueReminders();
       setInterval(() => store.fireDueReminders(), 20_000);
+      // An app left running for days: a backup each day all the same.
+      setInterval(() => {
+        if (store.isCloud) void backupToday(store.notes, store.settings);
+      }, 3_600_000);
       // Ctrl+Alt+N from anywhere, when enabled (see hotkey.svelte.ts). Released on the
       // way out so a relaunch never finds the combo held by a dead handler.
       hotkeyArmed = true;
@@ -286,12 +291,17 @@
     // Drive load then only adds what's new. (Stickies used to wait for the
     // whole load, after a long blank pause.)
     if (await store.paintCachedNow()) {
+      // PC: today's backup, from this device's own copy, before Drive is
+      // asked for anything (backup.ts).
+      void backupToday(store.notes, store.settings);
       void restoreStickies(store.notes).catch((e) => console.error('restoreStickies', e));
       // Android: a reminder or widget tap opens its note from the cache now.
       await pullWidgetAction();
     }
     await store.init();
     notesLoaded = true;
+    // No copy on this device before the load (a first launch): from the load.
+    if (store.isCloud) void backupToday(store.notes, store.settings);
     // A brand-new account gets a few notes explaining the app. Skipped under
     // ?local, which is the E2E suite's bypass and expects a clean slate.
     if (!localMode) await store.seedWelcome().catch((e) => console.error('seedWelcome', e));

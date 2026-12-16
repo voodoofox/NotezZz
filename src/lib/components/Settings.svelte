@@ -14,6 +14,7 @@
   import { hotkey, NEW_NOTE_SHORTCUT_LABEL } from '$lib/hotkey.svelte';
   import { buildExport, downloadBlob, exportFileName } from '$lib/export';
   import { plain } from '$lib/plain';
+  import { openBackups } from '$lib/backup';
   import { importJob as job } from '$lib/import/job.svelte';
   import {
     BUILTIN_THEMES,
@@ -560,6 +561,16 @@
           Export all notes
         </button>
       </div>
+      {#if desktop && store.isCloud}
+        <p class="hint" data-testid="backups-hint">
+          This PC also keeps a copy of your notes from each of the last seven days it was used.
+        </p>
+        <div class="folder">
+          <button data-testid="open-backups" onclick={() => void openBackups().catch((e) => console.error(e))}>
+            Open the backups folder
+          </button>
+        </div>
+      {/if}
     </section>
 
     <section data-testid="import-section">
