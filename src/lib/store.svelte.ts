@@ -21,6 +21,7 @@ import { noteLabel } from './text';
 import { logDiag } from './diag';
 import { ListCache } from './listCache';
 import { plain } from './plain';
+import { metered } from './metered';
 import { LocalBackend } from './storage/localBackend';
 import { openSticky, closeSticky, hideSticky, broadcastChange, onRemoteChange } from './desktop';
 
@@ -93,6 +94,10 @@ const CACHE_KEY = 'notezzz:cache:notes';
 const SETTINGS_CACHE_KEY = 'notezzz:cache:settings';
 /** Whose notes the cache holds: it is only ever shown to that account. */
 const CACHE_ACCOUNT_KEY = 'notezzz:cache:account';
+/** A note this long (its text: pictures and voice memos are in it) is a
+ *  big upload, and on a metered connection waits PATIENT_MS, not 0.4 s. */
+const BIG_NOTE = 150_000;
+const PATIENT_MS = 2500;
 /** Marks that this launch already retried itself — never reload twice. */
 const REBOOT_KEY = 'notezzz:reboot';
 
@@ -1340,11 +1345,20 @@ class AppStore {
   #persistNote(note: Note, immediate = false) {
     this.#cancelDebounce(note.id);
     if (immediate) return this.#flushOne(note.id);
+    // A big note on a metered connection waits longer for the typing to
+    // stop: every send is the whole note (see metered.ts). Leaving the
+    // note or the app sends it at once all the same (flush).
+    const patient = this.isCloud && (note.contentHtml?.length ?? 0) > BIG_NOTE && metered();
+    if (patient && !this.#saidPatient) {
+      this.#saidPatient = true;
+      logDiag(`SAVE a note over ${BIG_NOTE / 1000} KB waits ${PATIENT_MS / 1000}s for typing to stop: metered connection`);
+    }
     this.#timers.set(
       note.id,
-      setTimeout(() => this.#flushOne(note.id), 400)
+      setTimeout(() => this.#flushOne(note.id), patient ? PATIENT_MS : 400)
     );
   }
+  #saidPatient = false;
 
   // ---- reads ----------------------------------------------------------------
 

@@ -8,7 +8,9 @@
 //   - a search re-read every note's HTML at every letter
 //   - the write queue's mirror was written twice per save
 //   - the pattern drift searched the page 20 times a second, patterns or not
+//   - every pause in typing sent the whole note again, on mobile data too
 import { test, expect, type Page } from '@playwright/test';
+import { FakeDrive, openWithDrive } from './fakeDrive';
 
 test.beforeEach(async ({ page }) => {
   page.on('dialog', (d) => d.accept());
@@ -193,4 +195,109 @@ test("the app's own typeface loads (it is a WOFF2 file now)", async ({ page }) =
     return faces.map((f) => `${f.style} ${f.status}`).sort();
   });
   expect(loaded).toEqual(['italic loaded', 'normal loaded']);
+});
+
+// ---- a note with pictures, on mobile data ----------------------------------
+// Every send is the whole note. On a connection known to be metered, a big
+// note waits 2.5 s for the typing to stop (0.4 s anywhere else, and for any
+// other note); leaving the note sends it at once.
+test.describe('a big note on a metered connection', () => {
+  const picture = `<img src="data:image/png;base64,${'A'.repeat(200_000)}">`;
+  const note = (id: string, title: string, html: string, at: number) => ({
+    id,
+    title,
+    contentHtml: html,
+    paletteId: 'paper',
+    fontSize: 18,
+    pinned: false,
+    opacity: 1,
+    win: null,
+    createdAt: at,
+    updatedAt: at,
+  });
+  const account = () => {
+    const drive = new FakeDrive();
+    drive.putNote(note('big', 'With a picture', `<p>caption</p>${picture}`, 1));
+    drive.putNote(note('small', 'Words only', '<p>words</p>', 2));
+    return drive;
+  };
+  const cellular = (page: Page) =>
+    page.addInitScript(() => {
+      Object.defineProperty(navigator, 'connection', { value: { type: 'cellular' }, configurable: true });
+    });
+  const stored = (drive: FakeDrive, id: string) => String(drive.noteBody(id)?.contentHtml ?? '');
+  async function typeIn(page: Page, title: string, text: string) {
+    await page.getByTestId('note-item').filter({ hasText: title }).getByTestId('note-pick').click();
+    const pm = page.locator('.ProseMirror');
+    await expect(pm).toContainText(title === 'With a picture' ? 'caption' : 'words');
+    await pm.click();
+    await page.keyboard.press('Control+Home');
+    await page.keyboard.type(text);
+  }
+
+  test('it waits for the typing to stop; a small note does not', async ({ page }) => {
+    const drive = account();
+    await cellular(page);
+    await openWithDrive(page, drive);
+    await expect(page.getByTestId('note-item')).toHaveCount(2);
+
+    await typeIn(page, 'With a picture', 'first ');
+    await page.waitForTimeout(1400);
+    expect(stored(drive, 'big')).not.toContain('first'); // anywhere else it would be there by now
+    await expect.poll(() => stored(drive, 'big'), { timeout: 5000 }).toContain('first');
+    expect(stored(drive, 'big')).toContain('AAAA'); // and whole
+
+    // Words only: sent as fast as ever.
+    const began = Date.now();
+    await typeIn(page, 'Words only', 'quick ');
+    await expect.poll(() => stored(drive, 'small'), { timeout: 2000 }).toContain('quick');
+    expect(Date.now() - began).toBeLessThan(2000);
+
+    // Said once in Diagnostics, so a phone can show that it knows its connection.
+    await page.getByTestId('open-settings').click();
+    await expect(page.locator('pre.diag')).toContainText(/SAVE a note over 150 KB waits 2\.5s for typing to stop: metered connection/);
+  });
+
+  test('leaving the note sends it at once', async ({ page }) => {
+    const drive = account();
+    await cellular(page);
+    await openWithDrive(page, drive);
+    await expect(page.getByTestId('note-item')).toHaveCount(2);
+    await typeIn(page, 'With a picture', 'then gone ');
+    const left = Date.now();
+    await page.getByTestId('note-item').filter({ hasText: 'Words only' }).getByTestId('note-pick').click();
+    await expect.poll(() => stored(drive, 'big'), { timeout: 2000 }).toContain('then gone');
+    expect(Date.now() - left).toBeLessThan(2000);
+  });
+
+  test('on any other connection it is sent as fast as a small one', async ({ page }) => {
+    const drive = account();
+    await openWithDrive(page, drive);
+    await expect(page.getByTestId('note-item')).toHaveCount(2);
+    const began = Date.now();
+    await typeIn(page, 'With a picture', 'at once ');
+    await expect.poll(() => stored(drive, 'big'), { timeout: 2000 }).toContain('at once');
+    expect(Date.now() - began).toBeLessThan(2000);
+  });
+});
+
+test("the PC's daily backup takes every note under a safe name, and the settings", async ({ page }) => {
+  await open(page);
+  const files = await page.evaluate(async () => {
+    const { backupFiles } = (await import(/* @vite-ignore */ '/src/lib/backup.ts' as string)) as {
+      backupFiles: (notes: unknown[], settings: unknown) => [string, string][];
+    };
+    return backupFiles(
+      [
+        { id: 'abc123', title: 'One', contentHtml: '<p>one</p>' },
+        { id: 'keep-9_x', title: 'Two', contentHtml: '<p>two</p>' },
+        { id: '../../evil', title: 'Three', contentHtml: '' },
+        { id: '///', title: 'No name left', contentHtml: '' },
+      ],
+      { appTheme: 'dark' }
+    );
+  });
+  expect(files.map(([name]) => name)).toEqual(['abc123.json', 'keep-9_x.json', 'evil.json', 'settings.json']);
+  expect(JSON.parse(files[0][1])).toEqual({ id: 'abc123', title: 'One', contentHtml: '<p>one</p>' });
+  expect(JSON.parse(files[3][1])).toEqual({ appTheme: 'dark' });
 });

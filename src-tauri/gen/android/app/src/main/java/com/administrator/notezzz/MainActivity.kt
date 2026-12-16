@@ -10,6 +10,7 @@ import android.os.Build
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
@@ -155,6 +156,16 @@ class MainActivity : TauriActivity() {
     fun installApk(id: Int, url: String) {
       if (BuildConfig.PLAY) reply(id, false, "Updated by Google Play") else updater.install(id, url)
     }
+
+    /** On a connection that counts the megabytes (mobile data, a metered
+     *  hotspot): the page then sends a note with pictures less often. */
+    @JavascriptInterface
+    fun metered(): Boolean =
+      try {
+        (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered
+      } catch (e: Exception) {
+        false
+      }
 
     /** Where this build came from: "play" (Google Play updates it) or "github". */
     @JavascriptInterface

@@ -185,6 +185,9 @@
     clearTimeout(scrollTimer);
     recorder.cancel();
     editor?.destroy();
+    // Leaving a note sends what was typed in it now, not when its wait is
+    // up (a big note on mobile data waits longer: see the store).
+    store.flush();
   });
 
   // Push ONLY external content changes (e.g. switching notes) into the editor.

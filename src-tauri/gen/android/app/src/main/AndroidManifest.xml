@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Whether the connection is metered (mobile data): a note with
+         pictures is then sent a little less often (MainActivity's bridge).
+         The background refresh (WorkManager) brought this one in already. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Voice notes: the webview asks for the mic at runtime (RustWebChromeClient),
          which Android refuses outright unless the manifest declares it. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
