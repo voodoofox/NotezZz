@@ -26,6 +26,10 @@ $env:BASE_PATH = '/NotezZz'
 # (a Vite warning) into a terminating error under Stop, and aborted a deploy.
 cmd /c "npm run build 2>&1"
 if ($LASTEXITCODE -ne 0) { throw "web build failed (exit $LASTEXITCODE)" }
+# The page only runs scripts its policy names: one left out is a blank page
+# for everyone. Checked before anything is uploaded (scripts/check-csp.mjs).
+node (Join-Path $PSScriptRoot 'scripts\check-csp.mjs') (Join-Path $PSScriptRoot 'build\index.html')
+if ($LASTEXITCODE -ne 0) { throw "web build: its content security policy does not cover its own scripts" }
 Remove-Item Env:\BASE_PATH
 if ($LASTEXITCODE -ne 0) { throw "Build failed" }
 
